@@ -1,0 +1,6 @@
+'use strict';
+const fs=require('node:fs'),crypto=require('node:crypto');
+function atomicJson(file,value){const tmp=file+'.'+crypto.randomBytes(8).toString('hex')+'.tmp';try{fs.writeFileSync(tmp,JSON.stringify(value,null,2),{flag:'wx'});fs.renameSync(tmp,file);}finally{fs.rmSync(tmp,{force:true});}}
+function serializeByKey(){const pending=new Map();return function(key,job){const prior=pending.get(key)||Promise.resolve();const result=prior.catch(()=>{}).then(job);pending.set(key,result);const clear=()=>{if(pending.get(key)===result)pending.delete(key);};result.then(clear,clear);return result;};}
+function checkStaging(env){if(env.TPP_STAGING!=='1')return;let uri;try{uri=new URL(env.MONGODB_URI);}catch{throw Error('Staging requires an explicit MongoDB URI.');}if(uri.protocol!=='mongodb+srv:'||uri.hostname!=='townpizzaplanet.tvydrgd.mongodb.net'||uri.username!=='tpp_staging'||uri.pathname!=='/tpp_staging'||[...uri.searchParams.keys()].some(k=>!['authSource','appName','retryWrites','w'].includes(k))||uri.searchParams.get('authSource')!=='admin'||env.REQUIRE_MONGODB!=='true'||env.NODE_ENV!=='development'||env.PORT!=='3100'||env.RENDER||env.RENDER_SERVICE_ID)throw Error('Unsafe staging configuration; refusing to start.');}
+module.exports={atomicJson,serializeByKey,checkStaging};

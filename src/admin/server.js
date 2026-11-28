@@ -30,6 +30,7 @@ const {
   clone,
 } = require('./adminStore');
 
+const imageStore = require('./imageStoreV15');
 const app = express();
 const sessions = new Map();
 const loginAttempts = new Map();
@@ -39,6 +40,9 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'change-me-now';
 
 app.disable('x-powered-by');
+/* TPP_RELEASE_V1218 */
+const release1218=require('./releaseV1218');
+const releaseConfig1218=release1218.install(app);
 app.use(express.json({ limit: '12mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/admin-manifest.webmanifest',(req,res)=>res.sendFile(path.join(__dirname,'public','admin-manifest.webmanifest')));
@@ -47,18 +51,14 @@ app.use('/order', express.static(path.join(process.cwd(), 'public', 'order')));
 app.use('/product-images', express.static(path.join(process.cwd(), 'public', 'product-images')));
 app.use('/combo-images', express.static(path.join(process.cwd(), 'public', 'combo-images')));
 app.use('/family-packs', express.static(path.join(process.cwd(), 'public', 'family-packs')));
+app.get('/uploads/:name', async (req,res,next)=>{try{const image=await imageStore.get(req.params.name);if(!image)return next();res.setHeader('Cache-Control','public, max-age=300');res.type(image.mime).send(image.data);}catch(e){console.error('Image retrieval failed:',e.message);res.status(503).send('Image temporarily unavailable');}});
 app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')));
 app.use('/order', createOrderRouter(() => whatsappClient));
 app.use('/api/order', createOrderRouter(() => whatsappClient));
 
 function createToken() { return crypto.randomBytes(32).toString('hex'); }
-function parseCookies(req) {
-  const header = req.headers.cookie || '';
-  return Object.fromEntries(header.split(';').filter(Boolean).map(pair => {
-    const i = pair.indexOf('='); return [decodeURIComponent(pair.slice(0, i).trim()), decodeURIComponent(pair.slice(i + 1).trim())];
-  }));
-}
-function clientIp(req) { return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim(); }
+function parseCookies(req) { return release1218.parseCookies(req); }
+function clientIp(req) { return String(req.socket.remoteAddress || 'unknown'); }
 function requireAuth(req, res, next) {
   const token = parseCookies(req)[COOKIE_NAME];
   const session = token ? sessions.get(token) : null;
@@ -84,7 +84,9 @@ function decorateOrder(order) {
   out.total = safeNumber(edited.total, order.total);
   out.subtotal = safeNumber(edited.subtotal, order.subtotal);
   out.delivery_charge = safeNumber(edited.delivery_charge, order.delivery_charge);
+  out.confirmation = alertView(order);
   out.admin = {
+    historyArchivedAt: meta.historyArchivedAt || null,
     notes: meta.notes || '',
     customerNote: meta.customerNote || '',
     driver: meta.driver || '',
@@ -111,16 +113,8 @@ async function assignDriverToOrder(orderId, driver, auto=false) {
   await appendAudit(auto?'order.driver_auto_assigned':'order.driver_assigned',{orderId,driver:driver.name,driverPhone:driver.phone});
   return driver;
 }
-async function ensureDriverAssignment(order) {
-  const meta=getOrderMeta(order.order_id)||{};
-  if (meta.driver || order.status==='cancelled') return meta;
-  const age=Date.now()-new Date(order.created_at||Date.now()).getTime();
-  if (age < 5*60*1000) return meta;
-  const first=clone(getState().drivers||[]).find(d=>d.active!==false);
-  if (!first) return meta;
-  await assignDriverToOrder(order.order_id,first,true);
-  return getOrderMeta(order.order_id)||{};
-}
+/* TPP_TRACKING_POLISH_V12103 */
+async function ensureDriverAssignment(order) {return require('./soleDriverV12103').assignSole(order,{getState,updateState,getOrderMeta,appendAudit});}
 async function autoAssignPendingDrivers() {
   try {
     const activeStatuses=new Set(['received','preparing','ready','out_for_delivery']);
@@ -144,6 +138,8 @@ function orderFoodCost(order) {
 function orderProfit(order) { return safeNumber(order.total) - orderFoodCost(order); }
 function filteredOrders(query = {}) {
   let list = allOrders();
+  if (query.history === 'current') list = list.filter(o => !o.admin?.historyArchivedAt);
+  if (query.history === 'archived') list = list.filter(o => !!o.admin?.historyArchivedAt);
   if (query.status && query.status !== 'all') list = list.filter(o => o.status === query.status);
   if (query.zone) list = list.filter(o => String(o.delivery_zone_id || o.delivery_zone || '').toLowerCase() === query.zone.toLowerCase());
   if (query.source) list = list.filter(o => String(o.source || '').toLowerCase() === query.source.toLowerCase());
@@ -155,7 +151,7 @@ function filteredOrders(query = {}) {
   }
   return list.slice(0, Math.min(Math.max(Number(query.limit) || 200, 1), 1000));
 }
-function csvEscape(v) { const s = String(v ?? ''); return `"${s.replace(/"/g, '""')}"`; }
+function csvEscape(v) { let s = String(v ?? ''); if (typeof v === 'string' && /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; }
 function sendCsv(res, filename, rows) {
   const csv = rows.map(r => r.map(csvEscape).join(',')).join('\n');
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -198,18 +194,41 @@ function overview(list) {
 
 app.get('/healthz', (req, res) => res.json({ status:'ok', service:'Town Pizza Planet', whatsapp:global.__TPP_WHATSAPP_READY === true }));
 app.post('/api/login', async (req, res) => {
-  const ip = clientIp(req); const now = Date.now(); const attempt = loginAttempts.get(ip) || { count:0, started:now };
+  const ip = clientIp(req); const now = Date.now(); release1218.prune(sessions,loginAttempts,now,SESSION_TTL_MS);
+  if ((loginAttempts.size>=5000&&!loginAttempts.has(ip))||sessions.size>=1000) return res.status(429).json({success:false,error:'Login capacity reached. Try later.'});
+  const attempt = loginAttempts.get(ip) || { count:0, started:now };
   if (now - attempt.started > 10 * 60 * 1000) { attempt.count=0; attempt.started=now; }
   const password = String(req.body?.password || '');
   if (attempt.count >= 7) return res.status(429).json({ success:false,error:'Too many login attempts. Try again later.' });
-  if (!password || password !== ADMIN_PASSWORD) { attempt.count++; loginAttempts.set(ip, attempt); return res.status(401).json({ success:false,error:'Invalid password' }); }
-  loginAttempts.delete(ip); const token=createToken(); sessions.set(token,{ createdAt:now,lastSeen:now });
-  const secure = req.secure === true || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
+  if (!password || password.length>1024 || !release1218.passwordMatches(password,ADMIN_PASSWORD)) { attempt.count++; loginAttempts.set(ip, attempt); return res.status(401).json({ success:false,error:'Invalid password' }); }
+  loginAttempts.delete(ip); const prior=parseCookies(req)[COOKIE_NAME]; if(prior)sessions.delete(prior); const token=createToken(); sessions.set(token,{ createdAt:now,lastSeen:now });
+  const secure = req.secure === true || releaseConfig1218.production || releaseConfig1218.origin.startsWith('https://');
   res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax${secure ? '; Secure' : ''}`);
   res.json({ success:true });
 });
 app.post('/api/logout', requireAuth, (req,res)=>{const token=parseCookies(req)[COOKIE_NAME];sessions.delete(token);res.setHeader('Set-Cookie',`${COOKIE_NAME}=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax`);res.json({success:true});});
 app.get('/api/me', requireAuth, (req,res)=>res.json({success:true,store:process.env.STORE_NAME||'Town Pizza Planet',sessionExpiresAt:req.adminSession.createdAt+SESSION_TTL_MS}));
+
+require('./businessV7').register(app,{requireAuth,allOrders,getState,getCatalog,itemCost,getOrderById,updateState,appendAudit});
+require('./operationsV8').register(app,{requireAuth,allOrders,getState,getCatalog,itemCost,getOrderById,updateOrderStatus,updateState,appendAudit});
+require('./storefrontV121').register(app,{requireAuth,getState,updateState,appendAudit,getCatalog});
+require('./customizationV122').register(app,{requireAuth,getState,updateState,appendAudit,getCatalog});
+require('./smartCartV123').register(app,{requireAuth,getState,updateState,appendAudit,getCatalog});
+require('./offersV124').register(app,{requireAuth,getState,updateState,appendAudit,getCatalog,allOrders});
+require('./rewardsV126').registerAdmin(app,{requireAuth,getState,updateState,appendAudit,getAllOrders});
+require('./staffV127').register(app,{requireAuth,getState,updateState,appendAudit,allOrders,getCatalog,updateOrderStatus});
+/* TPP_FOUNDATION_V12104 */
+require('./foundationV12104').register(app,{requireAuth,allOrders,getState});
+/* TPP_INVENTORY_V1211 */
+require('./inventoryV1211').register(app,{requireAuth,getState,updateState,getCatalog,allOrders,appendAudit});
+/* TPP_FINANCE_V1212 */
+require('./financeV1212').register(app,{requireAuth,allOrders,getState,updateState,appendAudit});
+/* TPP_CRM_V1213 */
+require('./crmV1213').registerAdmin(app,{requireAuth,getState,updateState,appendAudit,getAllOrders,getCatalog});
+/* TPP_PLANNER_V121516 */
+require('./plannerV121516').registerAdmin(app,{requireAuth,getState,updateState,appendAudit});
+/* TPP_SMART_V1217 */
+require('./smartV1217').registerAdmin(app,{requireAuth,getState,updateState,appendAudit,getCatalog});
 
 app.get('/api/dashboard', requireAuth, async (req,res)=>{
   await autoAssignPendingDrivers();
@@ -224,7 +243,7 @@ app.get('/api/dashboard', requireAuth, async (req,res)=>{
 app.get('/api/push/public-key', requireAuth, async (req,res)=>{try{const v=await ensureVapid();res.json({success:true,publicKey:v.vapidPublicKey})}catch(e){res.status(500).json({success:false,error:e.message||'Push unavailable'})}});
 app.post('/api/push/subscribe', requireAuth, async (req,res)=>{try{const b=req.body||{};await saveSubscription(b.subscription||b,b);res.json({success:true,devices:getSubscriptionStatus()})}catch(e){res.status(400).json({success:false,error:e.message||'Invalid subscription'})}});
 app.delete('/api/push/subscribe', requireAuth, async (req,res)=>{try{await removeSubscription(String(req.body?.endpoint||''));res.json({success:true,devices:getSubscriptionStatus()})}catch(e){res.status(400).json({success:false,error:e.message||'Could not remove subscription'})}});
-app.get('/api/push/status', requireAuth, async (req,res)=>{try{const v=await ensureVapid();res.json({success:true,devices:getSubscriptionStatus(),publicKeyReady:Boolean(v.vapidPublicKey),count:getSubscriptionStatus().length,externalAlarmConfigured:Boolean(String(process.env.WEBHOOK_NOTIFIER_URL||'').trim()&&String(process.env.WEBHOOK_NOTIFIER_SECRET||'').trim())})}catch(e){res.status(500).json({success:false,error:e.message||'Push status unavailable'})}});
+app.get('/api/push/status', requireAuth, async (req,res)=>{try{const v=await ensureVapid();res.json({success:true,devices:getSubscriptionStatus(),publicKeyReady:Boolean(v.vapidPublicKey),count:getSubscriptionStatus().length,externalAlarmConfigured:Boolean(process.env.TPP_LEGACY_WEBHOOK==='1'&&String(process.env.WEBHOOK_NOTIFIER_URL||'').trim()&&String(process.env.WEBHOOK_NOTIFIER_SECRET||'').trim())})}catch(e){res.status(500).json({success:false,error:e.message||'Push status unavailable'})}});
 app.post('/api/push/test', requireAuth, async (req,res)=>{try{const sent=await testPush();res.json({success:true,sent})}catch(e){res.status(500).json({success:false,error:e.message||'Push test failed'})}});
 app.post('/api/push/test-webhook', requireAuth, async (req,res)=>{try{const result=await require('../ownerAlerts').testWebhookNotifier();res.json({success:true,...result})}catch(e){res.status(500).json({success:false,error:e.message||'Webhook test failed'})}});
 app.get('/api/owner-alerts/pending', requireAuth, async (req,res)=>{try{await require('../ownerAlerts').expirePendingOrders();const list=getAllOrders().filter(o=>o.status==='received').map(o=>({order:o,alert:alertView(o)})).filter(x=>x.alert.pending);res.json({success:true,alerts:list})}catch(e){res.status(500).json({success:false,error:e.message||'Could not load alerts'})}});
@@ -236,6 +255,8 @@ app.get('/api/orders/:orderId', requireAuth, (req,res)=>{const order=getOrder(re
 app.put('/api/orders/:orderId/status', requireAuth, async (req,res)=>{
   const valid=['received','preparing','ready','out_for_delivery','delivered','cancelled']; const status=String(req.body?.status||''); if(!valid.includes(status))return res.status(400).json({success:false,error:'Invalid status'});
   const before=getOrderById(req.params.orderId); if(!before)return res.status(404).json({success:false,error:'Order not found'});
+  if(before.status!==status && ['cancelled','delivered'].includes(before.status)) return res.status(409).json({success:false,error:'Completed or cancelled orders cannot be reopened.'});
+  if(status==='cancelled' && before.status!==status) return res.status(409).json({success:false,error:'Use Cancel order on the order card to record a reason.'});
   const meta=getOrderMeta(before.order_id)||{}; const alert=meta.ownerAlert||{};
   if(status!=='received' && status!=='cancelled' && alert.state!=='acknowledged'){
     return res.status(409).json({success:false,code:'OWNER_CONFIRMATION_REQUIRED',error:'Owner must explicitly confirm this order from the Order Alert before moving it to Preparing.'});
@@ -308,6 +329,8 @@ app.get('/api/menu', requireAuth, (req,res)=>{
   res.json({success:true,catalog,base:{categories,combos,familyPacks,bestsellers},customCategories:getState().customCategories||[],deletedItems:getState().deletedItems||[]});
 });
 
+// TPP_FINAL_POLISH_V148
+async function sectionImageV148(value){if(typeof value!=='string'||value.length>240||!value.startsWith('/uploads/'))return '';const name=value.slice(9);return imageStore.validName(name)&&await imageStore.exists(name)?value:'';}
 app.post('/api/categories', requireAuth, async (req,res)=>{
   const b=req.body||{};
   const name=String(b.name||'').trim();
@@ -315,17 +338,25 @@ app.post('/api/categories', requireAuth, async (req,res)=>{
   if(name.length<2) return res.status(400).json({success:false,error:'Category name must be at least 2 characters.'});
   const slug=name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,36) || `category-${Date.now()}`;
   const key=`custom-${slug}`;
+  const image=await sectionImageV148(b.image).catch(()=>null);if(b.image&&!image)return res.status(400).json({success:false,error:'Choose a valid uploaded image'});
   const existing=getCatalog().categories.some(c=>c.key===key);
   if(existing) return res.status(409).json({success:false,error:'A category with this name already exists.'});
   await updateState(s=>{
     if(s.customCategories.some(c=>c.key===key)) throw new Error('A category with this name already exists.');
     s.customCategories.push({key,name,emoji});
+    if(image){s.settings=s.settings||{};s.settings.categoryImagesV148=s.settings.categoryImagesV148||{};s.settings.categoryImagesV148[key]=image;}
     return s;
   });
   await appendAudit('category.created',{key,name,emoji});
   res.json({success:true,category:{key,name,emoji},catalog:getCatalog()});
 });
 
+app.put('/api/categories/:key/image',requireAuth,async(req,res)=>{try{
+ const key=String(req.params.key||'');if(!getCatalog().categories.some(c=>c.key===key))return res.status(404).json({success:false,error:'Menu section not found'});
+ const raw=req.body?.image;if(typeof raw!=='string'||(raw&&!await sectionImageV148(raw)))return res.status(400).json({success:false,error:'Choose a valid uploaded image'});
+ await updateState(s=>{s.settings=s.settings||{};s.settings.categoryImagesV148=s.settings.categoryImagesV148||{};if(raw)s.settings.categoryImagesV148[key]=raw;else delete s.settings.categoryImagesV148[key];return s;});
+ await appendAudit('category.image.updated',{key});res.json({success:true,catalog:getCatalog()});
+ }catch(e){res.status(500).json({success:false,error:'Could not save section image'});}});
 app.delete('/api/categories/:key', requireAuth, async (req,res)=>{
   const key=String(req.params.key||'').trim();
   if(categories.some(c=>c.key===key)) return res.status(400).json({success:false,error:'Built-in categories cannot be deleted.'});
@@ -333,6 +364,7 @@ app.delete('/api/categories/:key', requireAuth, async (req,res)=>{
   if(!found) return res.status(404).json({success:false,error:'Custom category not found.'});
   await updateState(s=>{
     s.customCategories=s.customCategories.filter(c=>c.key!==key);
+    if(s.settings?.categoryImagesV148)delete s.settings.categoryImagesV148[key];
     s.customItems=(s.customItems||[]).filter(i=>i.category!==key);
     return s;
   });
@@ -351,10 +383,11 @@ app.post('/api/menu', requireAuth, async (req,res)=>{
   const id=`${prefix}${Math.max(0,...ids)+1}`;
   const name=String(b.name||'').trim();
   if(name.length<2) return res.status(400).json({success:false,error:'Dish name is required.'});
+  if(!['veg','nonveg'].includes(b.dietType)) return res.status(400).json({success:false,error:'Choose vegetarian or non-vegetarian.'});
   await updateState(s=>{
     s.deletedItems=(s.deletedItems||[]).filter(x=>String(x).toUpperCase()!==id);
     s.customItems.push({id,name,price:safeNumber(b.price),image:String(b.image||''),category:cat,variants:Array.isArray(b.variants)?b.variants:undefined,available:b.available!==false});
-    s.menuOverrides[id]={cost:safeNumber(b.cost),translations:b.translations&&typeof b.translations==='object'?b.translations:{}};
+    s.menuOverrides[id]={cost:safeNumber(b.cost),dietType:b.dietType,translations:b.translations&&typeof b.translations==='object'?b.translations:{}};
     s.availability[id]=b.available!==false;
     return s;
   });
@@ -365,10 +398,11 @@ app.post('/api/menu', requireAuth, async (req,res)=>{
 app.put('/api/menu/:id', requireAuth, async (req,res)=>{
   const id=String(req.params.id).toUpperCase();
   const b=req.body||{};
+  if(b.dietType!==undefined && !['veg','nonveg'].includes(b.dietType)) return res.status(400).json({success:false,error:'Choose vegetarian or non-vegetarian.'});
   const all= getCatalog().categories.flatMap(c=>c.items);
   if(!all.some(i=>i.id===id)) return res.status(404).json({success:false,error:'Menu item not found.'});
   await updateState(s=>{
-    s.menuOverrides[id]={...(s.menuOverrides[id]||{}),name:typeof b.name==='string'?b.name.trim():s.menuOverrides[id]?.name,price:b.price===''||b.price===undefined?s.menuOverrides[id]?.price:safeNumber(b.price),cost:b.cost===''||b.cost===undefined?s.menuOverrides[id]?.cost:safeNumber(b.cost),image:typeof b.image==='string'?b.image.trim():s.menuOverrides[id]?.image,variants:Array.isArray(b.variants)?b.variants:null,translations:b.translations&&typeof b.translations==='object'?b.translations:s.menuOverrides[id]?.translations||{}};
+    s.menuOverrides[id]={...(s.menuOverrides[id]||{}),...(b.dietType!==undefined?{dietType:b.dietType}:{}),name:typeof b.name==='string'?b.name.trim():s.menuOverrides[id]?.name,price:b.price===''||b.price===undefined?s.menuOverrides[id]?.price:safeNumber(b.price),cost:b.cost===''||b.cost===undefined?s.menuOverrides[id]?.cost:safeNumber(b.cost),image:typeof b.image==='string'?b.image.trim():s.menuOverrides[id]?.image,variants:Array.isArray(b.variants)?b.variants:null,translations:b.translations&&typeof b.translations==='object'?b.translations:s.menuOverrides[id]?.translations||{}};
     if(b.available!==undefined)s.availability[id]=Boolean(b.available);
     s.deletedItems=(s.deletedItems||[]).filter(x=>String(x).toUpperCase()!==id);
     return s;
@@ -506,9 +540,16 @@ app.get('/api/export/orders', requireAuth,(req,res)=>{const list=filteredOrders(
 app.get('/api/export/customers', requireAuth,(req,res)=>{const map=new Map();for(const o of allOrders()){const p=customerKey(o);if(!p)continue;const c=map.get(p)||{phone:p,name:o.user_name,orders:0,spent:0,last:''};c.orders++;c.spent+=safeNumber(o.total);if(!c.last||new Date(o.created_at)>new Date(c.last))c.last=o.created_at;map.set(p,c);}sendCsv(res,'customers.csv',[['Phone','Name','Orders','Spent','Last Order'],...map.values()].map(c=>[c.phone,c.name,c.orders,c.spent,c.last]));});
 app.get('/api/export/expenses', requireAuth,(req,res)=>{sendCsv(res,'expenses.csv',[['Date','Category','Description','Amount','Payment'],...getState().expenses.map(e=>[e.date,e.category,e.description,e.amount,e.payment])]);});
 
-app.post('/api/upload-image', requireAuth, async(req,res)=>{try{const b=req.body||{};const name=String(b.name||'').replace(/[^a-zA-Z0-9._-]/g,'_');const mime=String(b.mime||'');const data=String(b.data||'');if(!name||!/^data:image\/(jpeg|png|webp);base64,/i.test(data))return res.status(400).json({success:false,error:'Upload a JPEG, PNG or WebP image.'});const ext=mime.includes('png')?'.png':mime.includes('webp')?'.webp':'.jpg';const base=path.basename(name).replace(/\.[^.]+$/,'');const final=`${base}-${Date.now()}${ext}`;const dir=path.join(process.cwd(),'public','uploads');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,final),Buffer.from(data.split(',')[1],'base64'));await appendAudit('image.uploaded',{name:final});res.json({success:true,path:`/uploads/${final}`});}catch(err){await appendError(err.message,{route:'/api/upload-image'});res.status(500).json({success:false,error:'Image upload failed'});}});
-app.get('/api/images', requireAuth,(req,res)=>{const dir=path.join(process.cwd(),'public','uploads');fs.mkdirSync(dir,{recursive:true});const files=fs.readdirSync(dir).filter(f=>/\.(jpe?g|png|webp)$/i.test(f)).map(f=>({name:f,path:`/uploads/${f}`,size:fs.statSync(path.join(dir,f)).size}));res.json({success:true,images:files});});
-app.delete('/api/images/:name', requireAuth, async(req,res)=>{const name=path.basename(req.params.name);const file=path.join(process.cwd(),'public','uploads',name);if(fs.existsSync(file))fs.unlinkSync(file);await appendAudit('image.deleted',{name});res.json({success:true});});
+app.post('/api/upload-image', requireAuth, async(req,res)=>{
+  try { const image=await imageStore.save(req.body||{}); await appendAudit('image.uploaded',{name:image.name}); res.json({success:true,path:image.path}); }
+  catch(err){ if(err.status===400)return res.status(400).json({success:false,error:err.message}); console.error('Image upload failed:',err.message); res.status(500).json({success:false,error:'Image upload failed'}); }
+});
+app.get('/api/images', requireAuth, async(req,res)=>{
+  try { res.json({success:true,images:await imageStore.list()}); } catch(e){console.error('Image listing failed:',e.message);res.status(503).json({success:false,error:'Image library temporarily unavailable'});}
+});
+app.delete('/api/images/:name', requireAuth, async(req,res)=>{
+  try { await imageStore.remove(req.params.name); await appendAudit('image.deleted',{name:req.params.name}); res.json({success:true}); } catch(e){res.status(e.status===400?400:500).json({success:false,error:e.status===400?e.message:'Image deletion failed'});}
+});
 
 app.post('/api/daily-summary', requireAuth, async(req,res)=>{const date=String(req.body?.date||isoDay());const list=allOrders().filter(o=>isoDay(o.created_at)===date);const sales=list.filter(o=>o.status!=='cancelled').reduce((s,o)=>s+safeNumber(o.total),0);const top={};list.forEach(o=>(o.items||[]).forEach(i=>{top[i.name]=(top[i.name]||0)+safeNumber(i.qty);}));const topItem=Object.entries(top).sort((a,b)=>b[1]-a[1])[0]?.[0]||'—';const tpl=getState().messageTemplates?.daily_summary||'📊 Daily Summary\\nOrders: {orders}\\nSales: ₹{sales}\\nTop item: {top_item}';const msg=tpl.replaceAll('{orders}',String(list.length)).replaceAll('{sales}',String(sales)).replaceAll('{top_item}',topItem);const owner=digits(process.env.OWNER_PHONE);const ok=Boolean(whatsappClient&&owner)?await sendStatusNotificationSafe(whatsappClient,`${owner}@c.us`,msg):false;res.json({success:true,sent:ok,message:msg});});
 
@@ -520,15 +561,15 @@ function whatsappQrPage(req,res){
   res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
   res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Town Pizza Planet — WhatsApp QR</title><style>body{margin:0;background:#0b1015;color:#fff;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;padding:18px;box-sizing:border-box}main{width:min(720px,100%);background:#121922;border:1px solid #263241;border-radius:20px;padding:24px;text-align:center;box-sizing:border-box}h1{margin:0 0 8px}p{color:#b9c4d0;line-height:1.5}.pill{display:inline-block;padding:8px 14px;border-radius:999px;background:#1f2937;color:#cbd5e1}.ready{background:#064e3b;color:#a7f3d0}.wait{background:#7c2d12;color:#fed7aa}#box{margin:20px auto;min-height:340px;background:#fff;border-radius:16px;display:grid;place-items:center;padding:18px;max-width:560px;box-sizing:border-box}#qr{max-width:100%;height:auto;display:none}#msg{color:#111;font-weight:700}button{border:1px solid #475569;background:#1e293b;color:#fff;border-radius:10px;padding:10px 16px;font-weight:700}</style></head><body><main><h1>🍕 Town Pizza Planet</h1><p>WhatsApp restaurant account setup</p><div id="st" class="pill">Checking status…</div><div style="margin:14px 0"><button onclick="refreshQR()">Refresh</button></div><div id="box"><div id="msg">Waiting for WhatsApp QR…</div><img id="qr" alt="WhatsApp QR code"></div><p>On the restaurant phone: <b>WhatsApp → Linked Devices → Link a Device</b>, then scan this QR.</p><p>Keep this page open until the status changes to <b>WhatsApp connected</b>.</p></main><script>async function refreshQR(){try{const r=await fetch('/api/qr?t='+Date.now(),{cache:'no-store'});const d=await r.json();const st=document.getElementById('st'),msg=document.getElementById('msg'),qr=document.getElementById('qr');if(d.ready){st.textContent='✅ WhatsApp connected';st.className='pill ready';msg.textContent='WhatsApp is connected. You can close this page.';qr.style.display='none'}else if(d.qr){st.textContent='Waiting for scan…';st.className='pill wait';msg.style.display='none';qr.src='/api/qr.png?t='+Date.now();qr.style.display='block'}else{st.textContent='Preparing WhatsApp…';st.className='pill';msg.style.display='block';msg.textContent=d.status==='disconnected'||d.status==='reconnecting'?'WhatsApp is reconnecting. Please wait…':'Waiting for a fresh QR code…';qr.style.display='none'}}catch(e){document.getElementById('msg').textContent='Unable to read WhatsApp status. Refresh in a few seconds.'}}refreshQR();setInterval(refreshQR,1000)</script></body></html>`);
 }
-app.get('/qr',whatsappQrPage);
-app.get('/admin/qr',whatsappQrPage);
-app.get('/api/qr',(req,res)=>{
+app.get('/qr',requireAuth,whatsappQrPage);
+app.get('/admin/qr',requireAuth,whatsappQrPage);
+app.get('/api/qr',requireAuth,(req,res)=>{
   res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
   const age = whatsappState.qrCreatedAt ? Date.now() - whatsappState.qrCreatedAt : Infinity;
   const freshQr = age <= 90000 ? whatsappState.qrDataUrl : null;
   res.json({status:whatsappState.status || global.__TPP_WHATSAPP_STATUS || 'starting', ready:whatsappState.ready === true || global.__TPP_WHATSAPP_READY === true, qr:freshQr, qrAgeMs:Number.isFinite(age)?age:null});
 });
-app.get('/api/qr.png',(req,res)=>{
+app.get('/api/qr.png',requireAuth,(req,res)=>{
   res.setHeader('Cache-Control','no-store, no-cache, must-revalidate');
   const age = whatsappState.qrCreatedAt ? Date.now() - whatsappState.qrCreatedAt : Infinity;
   const dataUrl = age <= 90000 ? whatsappState.qrDataUrl : null;

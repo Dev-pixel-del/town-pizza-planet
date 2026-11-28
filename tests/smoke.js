@@ -1,3 +1,6 @@
+// This legacy test writes sessions. Never run with a MongoDB or hosted environment.
+require('dotenv').config();
+if (process.env.MONGODB_URI || process.env.NODE_ENV === 'production' || process.env.RENDER || process.env.RENDER_SERVICE_ID) { console.error('Refusing smoke test with MongoDB or hosted configuration.'); process.exit(1); }
 process.env.STORE_NAME = 'Town Pizza Planet';
 process.env.REQUIRE_MONGODB = 'false';
 

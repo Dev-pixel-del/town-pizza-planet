@@ -1,0 +1,5 @@
+/* TPP_TRACKING_POLISH_V12103 */
+'use strict';
+const active=new Set(['received','accepted','preparing','ready','out_for_delivery']);
+async function assignSole(order,{getState,updateState,getOrderMeta,appendAudit}){if(!order||!active.has(order.status))return order?getOrderMeta(order.order_id)||{}:{};const id=order.order_id;const eligible=s=>{const ds=s.drivers||[],a=ds.filter(d=>d.active!==false);return a.length===1&&String(a[0].name||'').trim()&&ds.filter(d=>d.name===a[0].name).length===1?a[0]:null;};const start=getState(),meta=start.orderMeta?.[id]||{};if(meta.driver||meta.historyArchivedAt||!eligible(start))return meta;let assigned=null;await updateState(s=>{const m=s.orderMeta[id]||{},d=eligible(s);if(m.driver||m.historyArchivedAt||!d)return s;s.orderMeta[id]={...m,driver:d.name,driverPhone:d.phone||'',driverAssignedAt:new Date().toISOString(),driverAutoAssigned:true};assigned=d.name;return s;});if(assigned)try{await appendAudit('order.driver_auto_assigned',{orderId:id,driver:assigned});}catch(e){console.warn('Driver assignment audit failed:',e.message);}return getOrderMeta(id)||{};}
+module.exports={assignSole};

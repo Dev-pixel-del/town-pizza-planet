@@ -1,32 +1,26 @@
-const CACHE='tpp-admin-v4';
+/* TPP_OWNER_ALERT_V143 — persistent browser notifications, not a background audio player */
+const CACHE='tpp-admin-v143';
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
-self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(u.origin!==location.origin||u.pathname.startsWith('/api/'))return;e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)));});
+function adminUrl(value){try{const u=new URL(value||'/admin/',self.location.origin);if(u.origin===self.location.origin&&(u.pathname==='/admin'||u.pathname.startsWith('/admin/')))return u.href;}catch{}return new URL('/admin/',self.location.origin).href;}
+async function adminClients(){return (await self.clients.matchAll({type:'window',includeUncontrolled:true})).filter(c=>{try{const u=new URL(c.url);return u.origin===self.location.origin&&(u.pathname==='/admin'||u.pathname.startsWith('/admin/'));}catch{return false;}});}
 self.addEventListener('push',event=>{
-  let d={};try{d=event.data?event.data.json():{}}catch{d={title:'Town Pizza Planet',body:'New order received'}}
-  const orderId=d.orderId||'';const title=d.title||'🚨 NEW ORDER — TOWN PIZZA PLANET';const body=d.body||'New order received';
-  const isOrder=d.type==='new-order' && Boolean(orderId);
-  event.waitUntil((async()=>{
-    const openClients=await clients.matchAll({type:'window',includeUncontrolled:true});
-    for(const c of openClients){try{c.postMessage({type:'owner-alert-push',payload:d});}catch{}}
-    await self.registration.showNotification(title,{body,icon:'/admin/admin-icon-192.png',badge:'/admin/admin-icon-192.png',tag:`tpp-order-${orderId||Date.now()}`,renotify:true,requireInteraction:true,silent:false,vibrate:[700,300,700,300,1000],data:{orderId,url:d.url||'/admin/'},actions:isOrder?[{action:'accept',title:'✅ ACCEPT ORDER'},{action:'reject',title:'❌ REJECT ORDER'}]:[]});
-  })());
+ let d;try{d=event.data?.json();}catch{return;}if(!d||!['new-order','test'].includes(d.type))return;
+ const orderId=typeof d.orderId==='string'?d.orderId:'';const isOrder=d.type==='new-order';
+ if(isOrder&&(!orderId||!Number.isFinite(Number(d.deadlineAt))||Date.now()>=Number(d.deadlineAt)))return;
+ event.waitUntil((async()=>{for(const c of await adminClients()){try{c.postMessage({type:'owner-alert-push',payload:d});}catch{}}
+ await self.registration.showNotification(String(d.title||'Town Pizza Planet order alert'),{body:String(d.body||'Open Admin to review.'),icon:'/order/logo.jpg',badge:'/order/icons/icon-192.png',tag:isOrder?`tpp-order-${orderId}`:'tpp-owner-test',renotify:true,requireInteraction:isOrder,silent:false,vibrate:[700,300,700,300,1000],data:{orderId,url:adminUrl(d.url),deadlineAt:d.deadlineAt||null},actions:isOrder?[{action:'accept',title:'ACCEPT ORDER'},{action:'reject',title:'REJECT ORDER'}]:[]});
+ })());
 });
-self.addEventListener('notificationclick',event=>{const n=event.notification;const d=n.data||{};const orderId=d.orderId||'';const action=event.action||'view';n.close();event.waitUntil((async()=>{
-  if((action==='accept'||action==='reject') && orderId){
-    const endpoint=`/api/owner-alerts/${encodeURIComponent(orderId)}/${action==='accept'?'ack':'reject'}`;
-    try{
-      const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:action==='reject'?JSON.stringify({reason:'Rejected from owner alert notification'}):'{}'});
-      if(!r.ok) throw new Error('Request failed');
-      const list=await clients.matchAll({type:'window',includeUncontrolled:true});
-      for(const c of list){try{c.postMessage({type:'owner-alert-action',action,orderId});}catch{}}
-      if(action==='reject'){return;}
-    }catch(err){
-      await self.registration.showNotification('⚠️ Town Pizza Planet',{body:`Could not ${action==='accept'?'accept':'reject'} ${orderId}. Open Admin to retry.`,icon:'/admin/admin-icon-192.png',tag:`tpp-action-error-${orderId}`,data:{orderId,url:d.url||'/admin/'}});
-    }
-  }
-  const url=d.url||'/admin/';
-  const list=await clients.matchAll({type:'window',includeUncontrolled:true});
-  for(const c of list){if('focus' in c){await c.focus();if('navigate' in c)c.navigate(url);return;}}
-  if(clients.openWindow)await clients.openWindow(url);
-})());});
+// Preserve notification actions, but trust the server's confirmed outcome, not HTTP 200 alone.
+self.addEventListener('notificationclick',event=>{const d=event.notification.data||{};event.notification.close();event.waitUntil((async()=>{const url=adminUrl(d.url);const action=event.action;const orderId=typeof d.orderId==='string'?d.orderId:'';
+ if(orderId&&['accept','reject'].includes(action)){
+  try{if(!Number.isFinite(Number(d.deadlineAt))||Date.now()>=Number(d.deadlineAt))throw Error('Order alert expired');
+   const r=await fetch('/api/owner-alerts/'+encodeURIComponent(orderId)+'/'+(action==='accept'?'ack':'reject'),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:action==='reject'?JSON.stringify({reason:'Rejected from owner alert notification'}):'{}'});
+   const result=await r.json();if(!r.ok||result.ok!==true||result.expired||result.already)throw Error('Order decision not confirmed');
+   for(const c of await adminClients())try{c.postMessage({type:'owner-alert-action',action,orderId});}catch{}
+   if(action==='reject')return;
+  }catch{await self.registration.showNotification('Town Pizza Planet — check order',{body:'The order decision was not confirmed. Open Admin to verify.',tag:'tpp-owner-action-'+orderId,silent:false,data:{url}});}
+ }
+ const list=await adminClients();const c=list.find(x=>'focus' in x);if(c){await c.focus();if('navigate' in c)await c.navigate(url);return;}if(self.clients.openWindow)await self.clients.openWindow(url);})());});
+self.addEventListener('message',event=>{if(event.data?.type!=='tpp-owner-clear'||!event.source?.url)return;const u=new URL(event.source.url);if(u.origin!==self.location.origin||!(u.pathname==='/admin'||u.pathname.startsWith('/admin/')))return;const id=String(event.data.orderId||'');if(id)event.waitUntil(self.registration.getNotifications({tag:`tpp-order-${id}`}).then(list=>list.forEach(n=>n.close())));});

@@ -183,7 +183,10 @@ function isBlocked(phone) {
 }
 function getOrderMeta(orderId) { return getState().orderMeta[String(orderId)] || {}; }
 
+/* TPP_INVENTORY_V1211 */
+const invV1211=require('./inventoryV1211');
 async function applyRawMaterialsForOrder(order, itemsOverride=null) {
+  if(invV1211.read(getState()).enabled){let applied=false;await updateState(s=>{applied=invV1211.deduct(s,order,Array.isArray(itemsOverride)?itemsOverride:(order?.items||[]));return s;});return applied;}
   const items=Array.isArray(itemsOverride)?itemsOverride:(order?.items||[]);
   const orderId=String(order?.order_id||'');
   if(!orderId || !items.length) return false;

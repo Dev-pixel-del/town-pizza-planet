@@ -66,7 +66,9 @@ async function sendPush(subscription, payload, ttl=90) {
 }
 
 
+/* TPP_OWNER_ALERT_V143 */
 async function sendWebhookNotifier(payload) {
+  if(process.env.TPP_LEGACY_WEBHOOK!=='1')return {configured:false,sent:false};
   const url = String(process.env.WEBHOOK_NOTIFIER_URL || '').trim();
   const secret = String(process.env.WEBHOOK_NOTIFIER_SECRET || '').trim();
   if (!url || !secret) return { configured: false, sent: false };

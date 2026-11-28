@@ -35,6 +35,7 @@ function mergeItem(item) {
   base.available = getAvailability(item.id, item.available !== false);
   base.cost = Number.isFinite(Number(o.cost)) ? Number(o.cost) : null;
   base.translations = o.translations || {};
+  base.dietType = ['veg','nonveg'].includes(o.dietType) ? o.dietType : (['veg','nonveg'].includes(item.dietType) ? item.dietType : null);
   return base;
 }
 function effectiveCategories() {
@@ -95,12 +96,9 @@ function packDependencyStatus(id){
   return {available:true,missing:[]};
 }
 function effectivePacks(type, source) {
-  return source.map(p => {
-    const o = getPackOverride(type, p.id);
-    const manualAvailable = getAvailability(p.id, o.available !== false);
-    const dependency = packDependencyStatus(p.id);
-    return { ...p, ...o, id: p.id, price: Number(o.price ?? p.price), cost: Number.isFinite(Number(o.cost)) ? Number(o.cost) : null, available: manualAvailable && dependency.available, autoUnavailable: !dependency.available, unavailableBecause: dependency.missing, translations: o.translations || {} };
-  });
+ const overrides=getState().packOverrides?.[type]||{}, ids=new Set(source.map(p=>p.id));
+ const custom=Object.entries(overrides).filter(([id,o])=>!ids.has(id)&&o&&typeof o.name==='string'&&Number(o.price)>0&&new RegExp(type==='family'?'^F[0-9]+$':'^C[0-9]+$').test(id)).map(([id,o])=>({id,...o}));
+ return [...source,...custom].map(p=>{const o=getPackOverride(type,p.id),manualAvailable=getAvailability(p.id,o.available!==false),dependency=packDependencyStatus(p.id);return {...p,...o,id:p.id,price:Number(o.price??p.price),cost:Number.isFinite(Number(o.cost))?Number(o.cost):null,manualAvailable,available:manualAvailable&&dependency.available,autoUnavailable:!dependency.available,unavailableBecause:dependency.missing,dietType:['veg','nonveg'].includes(o.dietType)?o.dietType:null,translations:o.translations||{}}});
 }
 function getEffectiveItem(id) {
   const wanted = String(id || '').toUpperCase();
@@ -110,6 +108,11 @@ function getEffectiveItem(id) {
   return custom ? mergeItem(custom) : null;
 }
 function getEffectivePacks() { return { combos: effectivePacks('combo', combos), familyPacks: effectivePacks('family', familyPacks) }; }
+const customV122=require('../admin/customizationV122');
+const smartV123=require('../admin/smartCartV123');
+const offersV124=require('../admin/offersV124');
+/* TPP_INVENTORY_V1211 */
+const invV1211=require('../admin/inventoryV1211');
 function itemView(item) {
   return {
     id: item.id,
@@ -117,14 +120,17 @@ function itemView(item) {
     price: Number(getFinalPrice(item)),
     image: item.image,
     category: item.category || null,
+    dietType: item.dietType || null,
+    customization: customV122.forItem(getSettings(),item.id),
     extraCheese: item.id.startsWith('P'),
-    available: item.available !== false,
+    available: item.available !== false && invV1211.available(getState(),item),
     variants: Array.isArray(item.variants) ? item.variants.map(v => ({ key: v.key, label: v.label, price: Number(v.price) })) : undefined,
     translations: item.translations || {},
   };
 }
-function categoryView(category) { return { key: category.key, name: category.name, emoji: category.emoji, custom: category.custom === true, items: category.items.map(itemView) }; }
-function packView(pack) { return { id: pack.id, name: pack.name, description: pack.description, items: pack.items, price: Number(pack.price), image: pack.image, available: pack.available !== false, autoUnavailable: Boolean(pack.autoUnavailable), unavailableBecause: Array.isArray(pack.unavailableBecause)?pack.unavailableBecause:[], translations: pack.translations || {} }; }
+// TPP_FINAL_POLISH_V148
+function categoryView(category) { const value=getState().settings?.categoryImagesV148?.[category.key];const image=typeof value==='string'&&/^\/uploads\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:jpe?g|png|webp)$/i.test(value)?value:'';return { key: category.key, name: category.name, emoji: category.emoji, custom: category.custom === true, image, items: category.items.map(itemView) }; }
+function packView(pack) { return { cost:pack.cost, manualAvailable:pack.manualAvailable, dietType:pack.dietType, id: pack.id, name: pack.name, description: pack.description, items: pack.items, price: Number(pack.price), image: pack.image, available: pack.available !== false && invV1211.available(getState(),pack), autoUnavailable: Boolean(pack.autoUnavailable), unavailableBecause: Array.isArray(pack.unavailableBecause)?pack.unavailableBecause:[], translations: pack.translations || {} }; }
 
 function getOrderingStatus() {
   const settings = getSettings();
@@ -175,7 +181,7 @@ function getComboOfDay() {
   const pack=source.find(x=>String(x.id).toUpperCase()===String(cfg.packId).toUpperCase());
   if(!pack)return null;
   const originalPrice=Number(pack.price)||0;
-  const discount=Math.min(40,Math.round(originalPrice*0.10));
+  const discount=offersV124.dailyDiscount(s,originalPrice);
   return {
     day, packId:pack.id, packType:cfg.packType==='family'?'family':'combo', name:String(cfg.name||pack.name), sourceName:pack.name,
     description:pack.description||'', image:pack.image||'', originalPrice, discount, price:Math.max(0,originalPrice-discount),
@@ -197,6 +203,7 @@ function getCatalog() {
   const settings = getSettings();
   return {
     storeName: process.env.STORE_NAME || 'Town Pizza Planet',
+    smartCart: smartV123.config(settings),
     phone: [process.env.STORE_PHONE,'9448769098','6362648283'].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i),
     extraCheesePrice: EXTRA_CHEESE_PRICE,
     bestsellers: bestsellers.map(findItemById).filter(Boolean).map(mergeItem).map(itemView),

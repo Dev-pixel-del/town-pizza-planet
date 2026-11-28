@@ -1,0 +1,2 @@
+/* TPP_CUSTOMER_FLOW_V14_1 — remove fixed install overlay; retain inline installation */
+#tppInstallAppBtn{display:none!important;visibility:hidden!important;pointer-events:none!important}

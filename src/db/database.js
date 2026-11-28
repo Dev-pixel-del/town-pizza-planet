@@ -1,3 +1,4 @@
+/* TPP_FOUNDATION_V12104 */
 // Town Pizza Planet — persistent data layer
 // Uses MongoDB when MONGODB_URI is configured (recommended for Render),
 // otherwise falls back to local JSON files for development.
@@ -5,6 +6,9 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const { atomicJson, serializeByKey, checkStaging } = require('./reliabilityV152');
+const orderWrites = serializeByKey();
+const availabilityWrites = serializeByKey();
 
 const DATA_DIR = path.join(__dirname, '..', '..', 'data');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
@@ -81,7 +85,15 @@ async function initMongo() {
     delivery_zone_id: String,
     delivery_charge: { type: Number, default: 0 },
     source: String,
+    restaurant_note: String,
+    coupon: Object,
+    rewards: Object,
+    customer_account_id: String,
+    customer_device_hash: String,
+    checkout_request_key: String,
+    checkout_payload_hash: String,
     estimated_minutes: { type: Number, default: 30 },
+    lifecycle_v12104: Object,
   }, { collection: 'orders' });
 
   SessionModel = mongoose.models.TPP_Session || mongoose.model('TPP_Session', sessionSchema);
@@ -142,13 +154,15 @@ function loadFile() {
 }
 
 async function initDatabase() {
+  checkStaging(process.env);
+  if (process.env.REQUIRE_MONGODB === 'true' && !process.env.MONGODB_URI) throw Error('MongoDB required but URI missing.');
   if (process.env.MONGODB_URI) {
     try {
       await initMongo();
       return;
     } catch (err) {
       console.error('❌ MongoDB connection failed:', err.message);
-      if (process.env.REQUIRE_MONGODB === 'true') throw err;
+      if (process.env.REQUIRE_MONGODB === 'true' || process.env.NODE_ENV === 'production' || process.env.RENDER === 'true') throw err;
       console.warn('⚠️ Falling back to local JSON storage.');
     }
   }
@@ -170,6 +184,7 @@ function normalizeSession(data = {}) {
   };
 }
 
+const lifecycleV12104 = require('./lifecycleV12104');
 function normalizeOrder(data = {}) {
   return {
     id: data.id,
@@ -192,7 +207,15 @@ function normalizeOrder(data = {}) {
     delivery_zone_id: data.delivery_zone_id || null,
     delivery_charge: Number(data.delivery_charge || 0),
     source: data.source || 'whatsapp',
+    restaurant_note: data.restaurant_note || '',
+    coupon: data.coupon || null,
+    rewards: data.rewards || null,
+    customer_account_id: data.customer_account_id || null,
+    customer_device_hash: data.customer_device_hash || null,
+    checkout_request_key: data.checkout_request_key || null,
+    checkout_payload_hash: data.checkout_payload_hash || null,
     estimated_minutes: Number(data.estimated_minutes || 30),
+    lifecycle_v12104: lifecycleV12104.normalize(data.lifecycle_v12104),
   };
 }
 
@@ -205,18 +228,7 @@ function persistSession(session) {
   }
   ensureDataDir();
   const out = Object.fromEntries(sessions.entries());
-  fs.writeFileSync(SESSIONS_FILE, JSON.stringify(out, null, 2));
-}
-
-function persistOrders() {
-  if (mode === 'mongo' && OrderModel) {
-    Promise.all(orders.map(order =>
-      OrderModel.updateOne({ order_id: order.order_id }, { $set: order }, { upsert: true }).exec()
-    )).catch(err => console.error('⚠️ Order persistence failed:', err.message));
-    return;
-  }
-  ensureDataDir();
-  fs.writeFileSync(ORDERS_FILE, JSON.stringify(orders, null, 2));
+  atomicJson(SESSIONS_FILE, out);
 }
 
 function getAvailabilityOverride(kind, itemId) {
@@ -229,15 +241,18 @@ async function setAvailability(kind, itemId, available) {
   const id = String(itemId || '').trim().toUpperCase();
   if (!['item', 'combo', 'family'].includes(k) || !id) throw new Error('Invalid availability target');
   const value = Boolean(available);
-  availability.set(`${k}:${id}`, value);
+  return availabilityWrites(`${k}:${id}`, async () => {
   if (mode === 'mongo' && AvailabilityModel) {
     await AvailabilityModel.updateOne({ kind: k, item_id: id }, { $set: { kind: k, item_id: id, available: value, updated_at: new Date() } }, { upsert: true });
   } else {
     ensureDataDir();
     const out = Object.fromEntries(availability.entries());
-    fs.writeFileSync(AVAILABILITY_FILE, JSON.stringify(out, null, 2));
+    out[`${k}:${id}`] = value;
+    atomicJson(AVAILABILITY_FILE, out);
   }
+  availability.set(`${k}:${id}`, value);
   return value;
+  });
 }
 
 function getAllAvailabilityOverrides() { return Object.fromEntries(availability.entries()); }
@@ -286,6 +301,7 @@ function generateOrderId() {
 }
 
 async function createOrder(userId, userName, items, subtotal, total, details = {}) {
+  return orderWrites('__create__', async () => {
   const orderId = generateOrderId();
   const now = nowIso();
   const order = normalizeOrder({
@@ -306,44 +322,61 @@ async function createOrder(userId, userName, items, subtotal, total, details = {
     delivery_zone_id: details.delivery_zone_id || null,
     delivery_charge: Number(details.delivery_charge || 0),
     source: details.source || 'whatsapp',
+    restaurant_note: details.restaurant_note || '',
+    coupon: details.coupon || null,
+    rewards: details.rewards || null,
+    customer_account_id: details.customer_account_id || null,
+    customer_device_hash: details.customer_device_hash || null,
+    checkout_request_key: details.checkout_request_key || null,
+    checkout_payload_hash: details.checkout_payload_hash || null,
     estimated_minutes: Number(details.estimated_minutes || 30),
     status: 'received',
+    lifecycle_v12104: lifecycleV12104.record(null, 'received', now),
     created_at: now,
     updated_at: now,
   });
-  orders.push(order);
-
   if (mode === 'mongo' && OrderModel) {
     await OrderModel.create(order);
+    orders.push(order);
   } else {
-    persistOrders();
+    ensureDataDir();
+    atomicJson(ORDERS_FILE, [...orders, order]);
+    orders.push(order);
   }
   return orderId;
+  });
 }
 
 async function updateOrderStatus(orderId, status) {
+  return orderWrites(orderId, async () => {
   const order = orders.find(o => o.order_id === orderId);
   if (!order) return null;
-  order.status = status;
-  order.updated_at = nowIso();
+  const transitionAtV12104 = nowIso();
+  const next = {status, updated_at: transitionAtV12104, lifecycle_v12104: order.status !== status ? lifecycleV12104.record(order.lifecycle_v12104, status, transitionAtV12104) : order.lifecycle_v12104};
   if (mode === 'mongo' && OrderModel) {
-    await OrderModel.updateOne({ order_id: orderId }, { $set: { status, updated_at: order.updated_at } });
+    const result = await OrderModel.updateOne({ order_id: orderId, status: order.status }, { $set: next });
+    if (result.matchedCount !== 1) throw Error('Order status changed or order missing; refresh before retrying.');
   } else {
-    persistOrders();
+    ensureDataDir();
+    atomicJson(ORDERS_FILE, orders.map(o => o === order ? {...o,...next} : o));
   }
+  Object.assign(order, next);
   return order;
+  });
 }
 
-function getAllOrders() { return orders.slice().reverse(); }
+/* TPP_ORDER_SORT_V146 */
+const {newestPlaced}=require('./orderSortV146');
+function getAllOrders() { return orders.slice().sort(newestPlaced); }
 
 function getOrders(status = null, limit = 100) {
   const filtered = status ? orders.filter(o => o.status === status) : orders;
-  return filtered.slice().reverse().slice(0, Math.max(1, Math.min(limit, 500)));
+  return filtered.slice().sort(newestPlaced).slice(0, Math.max(1, Math.min(limit, 500)));
 }
 
 function getTodayOrders() {
   const key = todayKey();
-  return orders.filter(o => String(o.order_id || '').startsWith(`TPP-${key}`)).slice().reverse();
+  return orders.filter(o => String(o.order_id || '').startsWith(`TPP-${key}`)).sort(newestPlaced);
 }
 
 function getOrdersByPhone(phone, limit = 10) {
@@ -352,7 +385,7 @@ function getOrdersByPhone(phone, limit = 10) {
   return orders
     .filter(o => String(o.user_id || '').replace(/\D/g, '').includes(digits))
     .slice()
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .sort(newestPlaced)
     .slice(0, Math.max(1, Math.min(Number(limit) || 10, 50)));
 }
 

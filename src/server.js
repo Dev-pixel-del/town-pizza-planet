@@ -15,10 +15,13 @@ global.__TPP_STATUS_MESSAGE = statusMessage;
 (async () => {
   try {
     await initDatabase();
+    /* TPP_PRODUCTION_AUTH_V13 */
+    if ((process.env.NODE_ENV==='production'||process.env.RENDER==='true'||process.env.RENDER_SERVICE_ID) && require('./db/database').getDatabaseMode()!=='mongo') throw Error('Production requires MongoDB; local fallback is disabled.');
+    await require('./admin/staffProductionV13').initialize();
     await initAdminStore();
     await initOwnerAlerts();
 
-    app.listen(PORT, '0.0.0.0', () => {
+    app.listen(PORT, process.env.TPP_STAGING === '1' ? '127.0.0.1' : '0.0.0.0', () => {
       console.log(`🌐 Town Pizza Planet web server listening on port ${PORT}`);
       console.log(`❤️ Health: /healthz`);
     });
