@@ -103,6 +103,11 @@ async function broadcast(payload,ttl=90,endpoint='') {
  const sent=results.filter(Boolean).length;console.log(`Owner push accepted: ${sent}/${subs.length}`);return sent;
 }
 
+// Native delivery starts in parallel but does not delay the existing checkout response.
+function dispatchNative(payload){
+  void require('./admin/nativeAlertsV157').send(payload).catch(()=>console.warn('Native FCM dispatch failed'));
+}
+
 async function setAlert(orderId, patch) {
   await updateState(s => {
     const id = String(orderId);
@@ -136,8 +141,9 @@ async function createOrderAlert(order) {
     type: 'new-order', orderId: order.order_id, title: '🚨 NEW ORDER — TOWN PIZZA PLANET',
     body: 'New order received. Open Admin to review or respond.',
     url: `/admin/?order=${encodeURIComponent(order.order_id)}`,
-    deadlineAt,
+    deadlineAt, createdAt,
   };
+  dispatchNative(alertPayload);
   const sent = await broadcast(alertPayload, 60);
   try {
     const alarm = await sendWebhookNotifier({ title: alertPayload.title, body: `New order ${order.order_id} has arrived at Town Pizza Planet. ${order.user_name || 'Customer'} • ₹${Number(order.total || 0).toLocaleString('en-IN')}. Open Admin to ACCEPT or REJECT.` });
@@ -164,12 +170,14 @@ async function repeatPendingAlerts() {
     const last = a.lastPushAt ? new Date(a.lastPushAt).getTime() : 0;
     if (now - last < REPEAT_MS) continue;
     try {
-      const sent = await broadcast({
+      const payload = {
         type: 'new-order', orderId: order.order_id, title: '🚨 REMINDER — UNACKNOWLEDGED ORDER',
         body: `Order awaiting confirmation • ${Math.max(0, Math.ceil((deadline-now)/1000))}s left`,
         url: `/admin/?order=${encodeURIComponent(order.order_id)}`,
-        deadlineAt: deadline,
-      }, 60);
+        deadlineAt: deadline, createdAt: new Date(a.createdAt||order.created_at).getTime(),
+      };
+      dispatchNative(payload);
+      const sent = await broadcast(payload, 60);
       await setAlert(order.order_id, { lastPushAt: new Date().toISOString(), lastPushSent: sent });
     } catch (err) { await appendError(err?.message || String(err), { task:'owner-alert-repeat', orderId:order.order_id }); }
   }

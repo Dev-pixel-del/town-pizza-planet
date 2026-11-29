@@ -238,6 +238,7 @@ app.get('/api/dashboard', requireAuth, async (req,res)=>{
   res.json({success:true,stats,orders:today.slice(0,80),trend,topItems:Object.values(topItems).sort((a,b)=>b.qty-a.qty).slice(0,10),overview:overview(today),system:{database:require('../db/database').getDatabaseMode(),whatsapp:global.__TPP_WHATSAPP_READY===true,uptime:process.uptime(),memory:process.memoryUsage().rss}});
 });
 
+require('./nativeAlertsV157').install(app,requireAuth);
 app.get('/api/push/public-key', requireAuth, async (req,res)=>{try{const v=await ensureVapid();res.json({success:true,publicKey:v.vapidPublicKey})}catch(e){res.status(500).json({success:false,error:e.message||'Push unavailable'})}});
 app.post('/api/push/subscribe', requireAuth, async (req,res)=>{try{const b=req.body||{};await saveSubscription(b.subscription||b,b);res.json({success:true,devices:getSubscriptionStatus()})}catch(e){res.status(400).json({success:false,error:e.message||'Invalid subscription'})}});
 app.delete('/api/push/subscribe', requireAuth, async (req,res)=>{try{await removeSubscription(String(req.body?.endpoint||''));res.json({success:true,devices:getSubscriptionStatus()})}catch(e){res.status(400).json({success:false,error:e.message||'Could not remove subscription'})}});
