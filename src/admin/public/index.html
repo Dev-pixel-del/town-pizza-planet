@@ -4,6 +4,9 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Town Pizza Planet — Admin Control Center</title>
 <link rel="icon" href="/order/logo.jpg">
+<link rel="manifest" href="/admin-manifest.webmanifest">
+<meta name="theme-color" content="#111827">
+<link rel="apple-touch-icon" href="/admin-icon-192.png">
 <style>
 :root{--bg:#0a0e13;--panel:#111820;--panel2:#151f29;--line:#263544;--text:#f6f8fb;--muted:#94a3b8;--accent:#ff9f1c;--green:#22c55e;--red:#ef4444;--blue:#60a5fa;--yellow:#f59e0b;--shadow:0 14px 40px rgba(0,0,0,.22)}
 *{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:linear-gradient(180deg,#090d12,#0d141b);color:var(--text)}button,input,select,textarea{font:inherit}button{cursor:pointer}.hidden{display:none!important}.muted{color:var(--muted)}
@@ -79,10 +82,10 @@
 </head>
 <body>
 <div id="toast" class="toast hidden"></div>
-<div id="login" class="login"><div class="login-card"><img class="logo" src="/order/logo.jpg"><h1 style="margin:16px 0 8px">Town Pizza Planet</h1><p class="muted">Admin Control Center</p><input id="pw" type="password" placeholder="Admin password" autocomplete="current-password"><button class="btn primary" style="width:100%;margin-top:10px" onclick="login()">Sign in</button><div id="loginErr" class="muted" style="margin-top:10px;color:#fca5a5"></div><p class="muted" style="font-size:11px;margin:14px 0 0">Single-owner admin login. Session expires automatically.</p></div></div>
+<div id="login" class="login"><div class="login-card"><img class="logo" src="/order/logo.jpg"><h1 style="margin:16px 0 8px">Town Pizza Planet</h1><p class="muted">Admin Control Center</p><input id="pw" type="password" placeholder="Admin password" autocomplete="current-password"><button class="btn primary" style="width:100%;margin-top:10px" onclick="login()">Sign in</button><div id="loginErr" class="muted" style="margin-top:10px;color:#fca5a5"></div><p class="muted" style="font-size:11px;margin:14px 0 0">Trusted device login lasts up to 90 days. Use Logout on shared devices.</p></div></div>
 <div id="app" class="hidden">
 <header class="topbar"><div class="brand"><img src="/order/logo.jpg"><div><strong>Town Pizza Planet</strong><small>Restaurant Control Center</small></div></div><div class="admin-top-tools"><div class="global-search"><input id="globalSearch" placeholder="Search orders, customers, menu…" onkeydown="if(event.key==='Enter')globalSearch()"><button class="btn small" onclick="globalSearch()">🔎</button></div><div style="display:flex;gap:7px;align-items:center"><span id="waDot" class="pill gray">WhatsApp: checking</span><button id="installAdminBtn" class="btn small" onclick="installAdminApp()">📲 Install</button><button id="pushAdminBtn" class="btn small" onclick="enableOrderAlerts()">🔔 Enable Order Alerts</button><button id="testPushBtn" class="btn small" onclick="testOrderAlerts()">🧪 Test Alert</button><button class="btn small" onclick="refreshCurrent()">↻ Refresh</button><button class="btn small" onclick="logout()">Logout</button></div></div></header>
 <div class="layout"><aside class="side"><div class="nav" id="nav"></div><div class="side-foot">Local-first control panel<br><span class="muted">Customer ordering: /order</span></div></aside><main id="content" class="content"></main></div></div>
 <div id="modal" class="modal hidden" onclick="if(event.target===this)closeModal()"><div class="modal-card" id="modalCard"></div></div>
-<script src="/admin.js?v=v148"></script>
+<script src="/admin.js?v=v156"></script>
 </body></html>

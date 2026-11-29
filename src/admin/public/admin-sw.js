@@ -1,5 +1,5 @@
 /* TPP_OWNER_ALERT_V143 — persistent browser notifications, not a background audio player */
-const CACHE='tpp-admin-v143';
+const CACHE='tpp-admin-v156';
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 function adminUrl(value){try{const u=new URL(value||'/admin/',self.location.origin);if(u.origin===self.location.origin&&(u.pathname==='/admin'||u.pathname.startsWith('/admin/')))return u.href;}catch{}return new URL('/admin/',self.location.origin).href;}
@@ -8,8 +8,8 @@ self.addEventListener('push',event=>{
  let d;try{d=event.data?.json();}catch{return;}if(!d||!['new-order','test'].includes(d.type))return;
  const orderId=typeof d.orderId==='string'?d.orderId:'';const isOrder=d.type==='new-order';
  if(isOrder&&(!orderId||!Number.isFinite(Number(d.deadlineAt))||Date.now()>=Number(d.deadlineAt)))return;
- event.waitUntil((async()=>{for(const c of await adminClients()){try{c.postMessage({type:'owner-alert-push',payload:d});}catch{}}
- await self.registration.showNotification(String(d.title||'Town Pizza Planet order alert'),{body:String(d.body||'Open Admin to review.'),icon:'/order/logo.jpg',badge:'/order/icons/icon-192.png',tag:isOrder?`tpp-order-${orderId}`:'tpp-owner-test',renotify:true,requireInteraction:isOrder,silent:false,vibrate:[700,300,700,300,1000],data:{orderId,url:adminUrl(d.url),deadlineAt:d.deadlineAt||null},actions:isOrder?[{action:'accept',title:'ACCEPT ORDER'},{action:'reject',title:'REJECT ORDER'}]:[]});
+ event.waitUntil((async()=>{for(const c of await adminClients().catch(()=>[])){try{c.postMessage({type:'owner-alert-push',payload:d});}catch{}}
+ await self.registration.showNotification(String(d.title||'Town Pizza Planet order alert'),{body:String(d.body||'Open Admin to review.'),icon:'/admin-icon-192.png',badge:'/order/icons/icon-192.png',tag:isOrder?`tpp-order-${orderId}`:'tpp-owner-test',renotify:true,requireInteraction:isOrder,silent:false,vibrate:[700,300,700,300,1000],data:{orderId,url:adminUrl(d.url),deadlineAt:d.deadlineAt||null},actions:isOrder?[{action:'accept',title:'ACCEPT ORDER'},{action:'reject',title:'REJECT ORDER'}]:[]});
  })());
 });
 // Preserve notification actions, but trust the server's confirmed outcome, not HTTP 200 alone.

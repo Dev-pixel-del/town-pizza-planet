@@ -52,8 +52,8 @@ async function sendPush(subscription, payload, ttl=90) {
     return await wp.sendNotification(subscription, JSON.stringify(payload), {
       TTL: ttl,
       urgency: 'high',
-      topic: `tpp-${String(payload.orderId || 'alert').slice(-24)}`,
-      vapidDetails: { subject: v.subject, publicKey: v.vapidPublicKey, privateKey: v.vapidPrivateKey },
+      topic: `tpp-${crypto.createHash('sha256').update(String(payload.orderId || 'alert')).digest('base64url').slice(0,24)}`,
+      vapidDetails: { subject: process.env.PUSH_VAPID_SUBJECT || (v.subject?.endsWith('.local') && process.env.TPP_PUBLIC_ORIGIN?.startsWith('https://') ? process.env.TPP_PUBLIC_ORIGIN : v.subject), publicKey: v.vapidPublicKey, privateKey: v.vapidPrivateKey },
       signal: AbortSignal.timeout(10000),
     });
   } catch (err) {
@@ -96,14 +96,11 @@ async function sendWebhookNotifier(payload) {
   }
 }
 
-async function broadcast(payload, ttl=90) {
-  const subs = [...(getState().pushSubscriptions || [])];
-  let sent = 0;
-  for (const sub of subs) {
-    try { await sendPush(sub, payload, ttl); sent++; }
-    catch (err) { console.error('⚠️ Owner push failed:', err?.message || err); }
-  }
-  return sent;
+async function broadcast(payload,ttl=90,endpoint='') {
+ const subs=[...(getState().pushSubscriptions||[])].filter(x=>!endpoint||x.endpoint===endpoint);
+ if(!subs.length){console.warn('Owner push: no registered target device');return 0;}
+ const results=await Promise.all(subs.map(async sub=>{try{await sendPush(sub,payload,ttl);return true;}catch(err){console.error('Owner push failed; status:',Number(err?.statusCode||err?.status||0),'type:',String(err?.name||'Error'));return false;}}));
+ const sent=results.filter(Boolean).length;console.log(`Owner push accepted: ${sent}/${subs.length}`);return sent;
 }
 
 async function setAlert(orderId, patch) {
@@ -137,7 +134,7 @@ async function createOrderAlert(order) {
   await setAlert(order.order_id, { state: 'pending', createdAt: new Date(createdAt).toISOString(), deadlineAt: new Date(deadlineAt).toISOString(), acknowledgedAt: null, cancellationReason: null, lastPushAt: null });
   const alertPayload = {
     type: 'new-order', orderId: order.order_id, title: '🚨 NEW ORDER — TOWN PIZZA PLANET',
-    body: `${order.user_name || 'Customer'} • ₹${Number(order.total || 0).toLocaleString('en-IN')} • ${order.delivery_zone || 'Delivery'} • Please ACCEPT or REJECT`,
+    body: 'New order received. Open Admin to review or respond.',
     url: `/admin/?order=${encodeURIComponent(order.order_id)}`,
     deadlineAt,
   };
@@ -169,7 +166,7 @@ async function repeatPendingAlerts() {
     try {
       const sent = await broadcast({
         type: 'new-order', orderId: order.order_id, title: '🚨 REMINDER — UNACKNOWLEDGED ORDER',
-        body: `${order.user_name || 'Customer'} • ₹${Number(order.total || 0).toLocaleString('en-IN')} • ${Math.max(0, Math.ceil((deadline-now)/1000))}s left`,
+        body: `Order awaiting confirmation • ${Math.max(0, Math.ceil((deadline-now)/1000))}s left`,
         url: `/admin/?order=${encodeURIComponent(order.order_id)}`,
         deadlineAt: deadline,
       }, 60);
@@ -257,9 +254,9 @@ function getSubscriptionStatus(){
 async function removeSubscription(endpoint) {
   await updateState(s=>{s.pushSubscriptions=(s.pushSubscriptions||[]).filter(x=>x.endpoint!==endpoint);return s;});
 }
-async function testPush() {
+async function testPush(endpoint='') {
   await ensureVapid();
-  return broadcast({ type:'test', title:'🔔 Town Pizza Planet Alerts', body:'Order alert system is connected.', url:'/admin/' }, 60);
+  return broadcast({ type:'test', title:'🔔 Town Pizza Planet Alerts', body:'Order alert system is connected.', url:'/admin/' }, 60,endpoint);
 }
 async function testWebhookNotifier() {
   return sendWebhookNotifier({

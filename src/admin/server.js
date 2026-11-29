@@ -32,21 +32,24 @@ const {
 
 const imageStore = require('./imageStoreV15');
 const app = express();
-const sessions = new Map();
+const adminSession156 = require('./adminSessionV156');
 const loginAttempts = new Map();
 let whatsappClient = null;
 const COOKIE_NAME = 'tpp_admin_session';
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'change-me-now';
 
 app.disable('x-powered-by');
 /* TPP_RELEASE_V1218 */
 const release1218=require('./releaseV1218');
 const releaseConfig1218=release1218.install(app);
+const db156=require('../db/database');
+const ownerSessions156=adminSession156.createStore({password:ADMIN_PASSWORD,allowMemory:!releaseConfig1218.production&&process.env.TPP_STAGING!=='1',getCollection:()=>db156.getDatabaseMode()==='mongo'?db156.getMongoose()?.connection?.db?.collection('owner_sessions_v156'):null});
+function secureCookie156(req){return req.secure===true||releaseConfig1218.production||releaseConfig1218.origin.startsWith('https://');}
 app.use(express.json({ limit: '12mb' }));
+app.get('/admin-manifest.webmanifest',(req,res)=>{res.setHeader('Cache-Control','no-cache');res.sendFile(path.join(__dirname,'public','admin-manifest.webmanifest'));});
+app.get('/admin-sw.js',(req,res)=>{res.setHeader('Service-Worker-Allowed','/admin/');res.setHeader('Cache-Control','no-cache');res.sendFile(path.join(__dirname,'public','admin-sw.js'));});
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('/admin-manifest.webmanifest',(req,res)=>res.sendFile(path.join(__dirname,'public','admin-manifest.webmanifest')));
-app.get('/admin-sw.js',(req,res)=>{res.setHeader('Service-Worker-Allowed','/admin/');res.sendFile(path.join(__dirname,'public','admin-sw.js'));});
 app.use('/order', express.static(path.join(process.cwd(), 'public', 'order')));
 app.use('/product-images', express.static(path.join(process.cwd(), 'public', 'product-images')));
 app.use('/combo-images', express.static(path.join(process.cwd(), 'public', 'combo-images')));
@@ -56,17 +59,13 @@ app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads')
 app.use('/order', createOrderRouter(() => whatsappClient));
 app.use('/api/order', createOrderRouter(() => whatsappClient));
 
-function createToken() { return crypto.randomBytes(32).toString('hex'); }
 function parseCookies(req) { return release1218.parseCookies(req); }
 function clientIp(req) { return String(req.socket.remoteAddress || 'unknown'); }
-function requireAuth(req, res, next) {
-  const token = parseCookies(req)[COOKIE_NAME];
-  const session = token ? sessions.get(token) : null;
-  if (!session) return res.status(401).json({ success: false, error: 'Unauthorized' });
-  if (Date.now() - session.createdAt > SESSION_TTL_MS) { sessions.delete(token); return res.status(401).json({ success:false,error:'Session expired' }); }
-  session.lastSeen = Date.now();
-  req.adminSession = session;
-  next();
+async function requireAuth(req,res,next){
+  try{const session=await ownerSessions156.find(parseCookies(req)[COOKIE_NAME]);
+    if(!session)return res.status(401).json({success:false,error:'Unauthorized'});
+    req.adminSession=session;return next();
+  }catch(e){console.error('Owner session lookup failed');return res.status(503).json({success:false,error:'Session service temporarily unavailable. Retry shortly.'});}
 }
 function safeNumber(v, fallback = 0) { const n = Number(v); return Number.isFinite(n) ? n : fallback; }
 function digits(v) { return String(v || '').replace(/\D/g, ''); }
@@ -194,20 +193,19 @@ function overview(list) {
 
 app.get('/healthz', (req, res) => res.json({ status:'ok', service:'Town Pizza Planet', whatsapp:global.__TPP_WHATSAPP_READY === true }));
 app.post('/api/login', async (req, res) => {
-  const ip = clientIp(req); const now = Date.now(); release1218.prune(sessions,loginAttempts,now,SESSION_TTL_MS);
-  if ((loginAttempts.size>=5000&&!loginAttempts.has(ip))||sessions.size>=1000) return res.status(429).json({success:false,error:'Login capacity reached. Try later.'});
+  const ip = clientIp(req); const now = Date.now(); release1218.prune(new Map(),loginAttempts,now,0);
+  if (loginAttempts.size>=5000&&!loginAttempts.has(ip)) return res.status(429).json({success:false,error:'Login capacity reached. Try later.'});
   const attempt = loginAttempts.get(ip) || { count:0, started:now };
   if (now - attempt.started > 10 * 60 * 1000) { attempt.count=0; attempt.started=now; }
   const password = String(req.body?.password || '');
   if (attempt.count >= 7) return res.status(429).json({ success:false,error:'Too many login attempts. Try again later.' });
   if (!password || password.length>1024 || !release1218.passwordMatches(password,ADMIN_PASSWORD)) { attempt.count++; loginAttempts.set(ip, attempt); return res.status(401).json({ success:false,error:'Invalid password' }); }
-  loginAttempts.delete(ip); const prior=parseCookies(req)[COOKIE_NAME]; if(prior)sessions.delete(prior); const token=createToken(); sessions.set(token,{ createdAt:now,lastSeen:now });
-  const secure = req.secure === true || releaseConfig1218.production || releaseConfig1218.origin.startsWith('https://');
-  res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax${secure ? '; Secure' : ''}`);
-  res.json({ success:true });
+  try{const token=await ownerSessions156.issue(parseCookies(req)[COOKIE_NAME]);loginAttempts.delete(ip);
+    res.setHeader('Set-Cookie',adminSession156.cookie(token,secureCookie156(req)));res.json({success:true});
+  }catch(e){console.error('Owner session creation failed');res.status(503).json({success:false,error:'Session service temporarily unavailable. Retry shortly.'});}
 });
-app.post('/api/logout', requireAuth, (req,res)=>{const token=parseCookies(req)[COOKIE_NAME];sessions.delete(token);res.setHeader('Set-Cookie',`${COOKIE_NAME}=; Max-Age=0; HttpOnly; Path=/; SameSite=Lax`);res.json({success:true});});
-app.get('/api/me', requireAuth, (req,res)=>res.json({success:true,store:process.env.STORE_NAME||'Town Pizza Planet',sessionExpiresAt:req.adminSession.createdAt+SESSION_TTL_MS}));
+app.post('/api/logout',requireAuth,async(req,res)=>{try{await ownerSessions156.revoke(parseCookies(req)[COOKIE_NAME]);res.setHeader('Set-Cookie',adminSession156.cookie('',secureCookie156(req),0));res.json({success:true});}catch(e){res.status(503).json({success:false,error:'Could not sign out. Retry.'});}});
+app.get('/api/me',requireAuth,(req,res)=>res.json({success:true,store:process.env.STORE_NAME||'Town Pizza Planet',sessionExpiresAt:+req.adminSession.expiresAt}));
 
 require('./businessV7').register(app,{requireAuth,allOrders,getState,getCatalog,itemCost,getOrderById,updateState,appendAudit});
 require('./operationsV8').register(app,{requireAuth,allOrders,getState,getCatalog,itemCost,getOrderById,updateOrderStatus,updateState,appendAudit});
@@ -244,7 +242,12 @@ app.get('/api/push/public-key', requireAuth, async (req,res)=>{try{const v=await
 app.post('/api/push/subscribe', requireAuth, async (req,res)=>{try{const b=req.body||{};await saveSubscription(b.subscription||b,b);res.json({success:true,devices:getSubscriptionStatus()})}catch(e){res.status(400).json({success:false,error:e.message||'Invalid subscription'})}});
 app.delete('/api/push/subscribe', requireAuth, async (req,res)=>{try{await removeSubscription(String(req.body?.endpoint||''));res.json({success:true,devices:getSubscriptionStatus()})}catch(e){res.status(400).json({success:false,error:e.message||'Could not remove subscription'})}});
 app.get('/api/push/status', requireAuth, async (req,res)=>{try{const v=await ensureVapid();res.json({success:true,devices:getSubscriptionStatus(),publicKeyReady:Boolean(v.vapidPublicKey),count:getSubscriptionStatus().length,externalAlarmConfigured:Boolean(process.env.TPP_LEGACY_WEBHOOK==='1'&&String(process.env.WEBHOOK_NOTIFIER_URL||'').trim()&&String(process.env.WEBHOOK_NOTIFIER_SECRET||'').trim())})}catch(e){res.status(500).json({success:false,error:e.message||'Push status unavailable'})}});
-app.post('/api/push/test', requireAuth, async (req,res)=>{try{const sent=await testPush();res.json({success:true,sent})}catch(e){res.status(500).json({success:false,error:e.message||'Push test failed'})}});
+app.post('/api/push/test', requireAuth, async (req,res)=>{try{
+ const endpoint=typeof req.body?.endpoint==='string'?req.body.endpoint:'';
+ if(endpoint&&!getSubscriptionStatus().some(x=>x.endpoint===endpoint))return res.status(400).json({success:false,error:'This device is not registered. Enable alerts first.'});
+ if(req.body?.delayed===true){if(!endpoint)return res.status(400).json({success:false,error:'Register this device first.'});setTimeout(()=>testPush(endpoint).then(sent=>console.log('Delayed owner test accepted:',sent)).catch(()=>console.error('Delayed owner test failed')),15000);return res.json({success:true,scheduled:true,delaySeconds:15});}
+ const sent=await testPush(endpoint);res.json({success:true,sent});
+ }catch(e){res.status(500).json({success:false,error:'Push test failed'})}});
 app.post('/api/push/test-webhook', requireAuth, async (req,res)=>{try{const result=await require('../ownerAlerts').testWebhookNotifier();res.json({success:true,...result})}catch(e){res.status(500).json({success:false,error:e.message||'Webhook test failed'})}});
 app.get('/api/owner-alerts/pending', requireAuth, async (req,res)=>{try{await require('../ownerAlerts').expirePendingOrders();const list=getAllOrders().filter(o=>o.status==='received').map(o=>({order:o,alert:alertView(o)})).filter(x=>x.alert.pending);res.json({success:true,alerts:list})}catch(e){res.status(500).json({success:false,error:e.message||'Could not load alerts'})}});
 app.post('/api/owner-alerts/:orderId/ack', requireAuth, async (req,res)=>{try{const result=await acknowledgeOrder(req.params.orderId);res.json({success:true,...result})}catch(e){res.status(400).json({success:false,error:e.message||'Could not acknowledge order'})}});
@@ -554,7 +557,7 @@ app.delete('/api/images/:name', requireAuth, async(req,res)=>{
 app.post('/api/daily-summary', requireAuth, async(req,res)=>{const date=String(req.body?.date||isoDay());const list=allOrders().filter(o=>isoDay(o.created_at)===date);const sales=list.filter(o=>o.status!=='cancelled').reduce((s,o)=>s+safeNumber(o.total),0);const top={};list.forEach(o=>(o.items||[]).forEach(i=>{top[i.name]=(top[i.name]||0)+safeNumber(i.qty);}));const topItem=Object.entries(top).sort((a,b)=>b[1]-a[1])[0]?.[0]||'—';const tpl=getState().messageTemplates?.daily_summary||'📊 Daily Summary\\nOrders: {orders}\\nSales: ₹{sales}\\nTop item: {top_item}';const msg=tpl.replaceAll('{orders}',String(list.length)).replaceAll('{sales}',String(sales)).replaceAll('{top_item}',topItem);const owner=digits(process.env.OWNER_PHONE);const ok=Boolean(whatsappClient&&owner)?await sendStatusNotificationSafe(whatsappClient,`${owner}@c.us`,msg):false;res.json({success:true,sent:ok,message:msg});});
 
 app.get('/', (req,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
-app.get('/admin', (req,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
+app.get('/admin', (req,res)=>{if(req.path==='/admin')return res.redirect(302,'/admin/'+(req.originalUrl.includes('?')?req.originalUrl.slice(req.originalUrl.indexOf('?')):''));res.setHeader('Cache-Control','no-store');res.sendFile(path.join(__dirname,'public','index.html'));});
 app.get('/admin/alerts', (req,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
 app.get('/inventory', (req,res)=>res.sendFile(path.join(__dirname,'public','index.html')));
 function whatsappQrPage(req,res){
