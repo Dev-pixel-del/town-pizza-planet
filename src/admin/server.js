@@ -75,9 +75,11 @@ function withinDate(iso, from, to) {
   return (!from || day >= from) && (!to || day <= to);
 }
 function allOrders() { return getAllOrders().map(decorateOrder); }
+/* TPP_ORDER_INTEGRITY_V159 */
+const orderIntegrityV159=require('./orderIntegrityV159');
 function decorateOrder(order) {
   const meta = clone(getOrderMeta(order.order_id) || {});
-  const edited = meta.edits && typeof meta.edits === 'object' ? meta.edits : {};
+  const edited = orderIntegrityV159.safeEdits(order, meta.edits && typeof meta.edits === 'object' ? meta.edits : {});
   const out = { ...order, ...edited };
   out.items = Array.isArray(edited.items) ? edited.items : order.items;
   out.total = safeNumber(edited.total, order.total);
@@ -311,10 +313,8 @@ app.post('/api/orders/:orderId/assign-driver', requireAuth, async (req,res)=>{
 });
 app.put('/api/orders/:orderId/edit', requireAuth, async (req,res)=>{
   const o=getOrderById(req.params.orderId);if(!o)return res.status(404).json({success:false,error:'Order not found'});const b=req.body||{};
-  const edits={}; if(Array.isArray(b.items)) edits.items=b.items.filter(i=>i&&i.id&&Number(i.qty)>0).map(i=>({...i,qty:Math.min(50,Math.max(1,Math.floor(Number(i.qty))))}));
-  if(typeof b.address==='string')edits.address=b.address.trim();if(typeof b.landmark==='string')edits.landmark=b.landmark.trim();
-  if(Array.isArray(edits.items)){edits.subtotal=edits.items.reduce((s,i)=>s+safeNumber(i.price)*safeNumber(i.qty),0);edits.delivery_charge=b.delivery_charge===undefined?safeNumber(o.delivery_charge):safeNumber(b.delivery_charge);edits.total=edits.subtotal+edits.delivery_charge;}
-  await updateState(s=>{s.orderMeta[o.order_id]={...(s.orderMeta[o.order_id]||{}),edits:{...(s.orderMeta[o.order_id]?.edits||{}),...edits},updatedAt:new Date().toISOString()};return s;});
+  let edits;try{edits=orderIntegrityV159.prepareEdit(decorateOrder(o),b);}catch(e){return res.status(409).json({success:false,error:e.message});}
+  await updateState(s=>{s.orderMeta[o.order_id]={...(s.orderMeta[o.order_id]||{}),edits:{...orderIntegrityV159.safeEdits(o,s.orderMeta[o.order_id]?.edits||{}),...edits},updatedAt:new Date().toISOString()};return s;});
   await appendAudit('order.edited',{orderId:o.order_id});res.json({success:true,order:getOrder(o.order_id)});
 });
 app.post('/api/orders/:orderId/resend', requireAuth, async (req,res)=>{const o=getOrder(req.params.orderId);if(!o)return res.status(404).json({success:false,error:'Order not found'});try{const sent=await require('../ownerAlerts').createOrderAlert(o);await appendAudit('order.alert_resent',{orderId:o.order_id,sent});res.json({success:true,sent:sent||0});}catch(e){await appendError(e.message,{route:'/api/orders/:orderId/resend'});res.status(503).json({success:false,error:e.message||'Could not resend owner alert.'});}});

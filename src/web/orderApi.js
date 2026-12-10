@@ -119,6 +119,8 @@ function createOrderRouter(getWhatsAppClient = () => null) {
       let rewards;try{rewards=rewardsV126.calculate({state:getState(),orders:getAllOrders(),account:req.tppAccount,body,subtotal,coupon,items:normalized});}catch(e){return res.status(409).json({success:false,error:e.message});}
       if(rewards?.redeem && normalized.some((x,i)=>typeof rawItems[i].price!=='number'||rawItems[i].price!==x.price))return res.status(409).json({success:false,error:'Menu prices changed. Review your cart.'});
       const total = subtotal + delivery.charge - (coupon?.discount||0) - (rewards?.discount||0);
+      /* TPP_ORDER_INTEGRITY_V159 */
+      try{require('../admin/orderIntegrityV159').validateCheckout(normalized,subtotal,total,delivery.charge,coupon,rewards);}catch(e){return res.status(409).json({success:false,error:e.message});}
       if(quoteOnly)return res.json({success:true,subtotal,total,deliveryCharge:delivery.charge,coupon,rewards});
       if((coupon || rewards?.redeem) && (typeof body.expectedTotal!=='number'||body.expectedTotal!==total))return res.status(409).json({success:false,error:'Coupon total changed. Apply the coupon again.'});
       const userId = `${phone}@web`;

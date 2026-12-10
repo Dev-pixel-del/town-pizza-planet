@@ -1,0 +1,16 @@
+'use strict';
+const {test}=require('node:test'),a=require('node:assert/strict');
+const {safeEdits,prepareEdit,validateCheckout,hiddenByEmptyEdit}=require('../src/admin/orderIntegrityV159');
+const items=[{id:'P1',name:'Pizza',qty:1,price:200,originalPrice:200,variantKey:'medium',options:[{label:'Cheese'}]},{id:'C1',name:'Combo',qty:2,price:99,originalPrice:99}];
+const order={items,subtotal:398,total:428,delivery_charge:30};
+const rows=items.map((x,sourceIndex)=>({...x,sourceIndex}));
+test('reproduce old missing-ID bug and reject legacy malformed edit instead of saving empty items',()=>{const old=items.map(({name,qty,price})=>({name,qty,price}));a.equal(old.filter(i=>i&&i.id&&Number(i.qty)>0).length,0);a.throws(()=>prepareEdit(order,{items:old}));});
+test('empty override hides intact original; safe fallback does not mutate stored metadata',()=>{const edit={items:[],total:0,subtotal:0,delivery_charge:0,address:'changed'};a.equal(hiddenByEmptyEdit(order,edit),true);a.deepEqual(safeEdits(order,edit),{address:'changed'});a.equal(edit.total,0);a.deepEqual(edit.items,[]);});
+test('valid overrides are retained and raw missing items are not fabricated',()=>{const e={items:[items[0]],total:230};a.deepEqual(safeEdits(order,e),e);const broken={...order,items:[]};a.deepEqual(safeEdits(broken,{items:[],total:0}),{items:[],total:0});});
+test('unchanged form preserves exact coupon-adjusted total and other metadata',()=>{a.deepEqual(prepareEdit({...order,total:378,coupon:{discount:50}},{items:rows,delivery_charge:30,address:' new '}),{address:'new'});});
+test('valid ordinary item edit preserves IDs, variants and options, recomputes bill',()=>{const r=prepareEdit(order,{items:[{...rows[0],qty:2}],delivery_charge:30});a.equal(r.total,430);a.equal(r.items[0].id,'P1');a.equal(r.items[0].variantKey,'medium');a.deepEqual(r.items[0].options,items[0].options);});
+test('empty, duplicate, stale and invalid edit rows rejected',()=>{for(const x of [[],[rows[0],rows[0]],[{...rows[0],id:'X'}],[{...rows[0],qty:0}],[{...rows[0],price:null}],[{...rows[0],price:-1}],[{...rows[0],price:0}],[{...rows[0],price:NaN}]])a.throws(()=>prepareEdit(order,{items:x}));});
+test('discounted item edits fail closed instead of silently removing coupon',()=>{a.throws(()=>prepareEdit({...order,coupon:{discount:50}},{items:[rows[0]]}));});
+test('valid pizza and combo checkout accepted; empty and zero catalog price blocked',()=>{a.doesNotThrow(()=>validateCheckout(items,398,428,30));a.throws(()=>validateCheckout([],0,0,0));a.throws(()=>validateCheckout([{...items[0],price:0,originalPrice:0}],0,0,0));});
+test('invalid quantities, prices, inconsistent totals and negatives blocked',()=>{a.throws(()=>validateCheckout([{...items[0],qty:0}],0,0,0));a.throws(()=>validateCheckout([{...items[0],price:NaN}],NaN,NaN,0));a.throws(()=>validateCheckout(items,398,0,30));a.throws(()=>validateCheckout(items,398,-1,30));});
+test('legitimate coupon, rewards, and full daily discount handled',()=>{a.doesNotThrow(()=>validateCheckout(items,398,378,30,{discount:50}));a.doesNotThrow(()=>validateCheckout(items,398,328,30,null,{discount:100}));a.doesNotThrow(()=>validateCheckout([{...items[0],price:0,comboOfDay:true,discount:200}],0,0,0));});
