@@ -1,3 +1,65 @@
+'use strict';
+const NY27=(()=>{
+ const rates={
+  C1:[149,140],C2:[209,197],C3:[249,235],C4:[299,282],C5:[579,547],C6:[489,462],
+  C7:[249,235],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
+  familychoicemix:[849,809],mexicanmahacombo:[899,857],nonvegmaharaja:[949,905],vegmaharaja:[749,714]
+ };
+ const open=(enabled,now=Date.now())=>enabled===true&&now>=Date.parse('2026-12-31T00:00:00+05:30')&&now<Date.parse('2027-01-02T00:00:00+05:30');
+ function catalog(c,on){
+   if(!on)return c;
+   const packs={};
+   for(const p of [...c.combos,...c.familyPacks]){
+     const rule=rates[p.id]||rates[p.name.toLowerCase().replace(/[^a-z]/g,'')];
+     if(rule&&rule[0]===Number(p.price)&&p.available!==false&&!p.autoUnavailable)
+       packs[p.id]={price:rule[1],base:rule[0],name:p.name};
+   }
+   const fries=c.categories.flatMap(x=>x.items).find(x=>x.id==='S1'&&x.available!==false&&Number(x.price)>0);
+   return {...c,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
+ }
+ function choices(items,config){
+   if(!config||!items.length||items.some(x=>x.comboOfDay))return [];
+   const amount=items.reduce((s,x)=>s+x.qty*x.price,0);
+   const out=[];
+   for(const [threshold,off] of [[1099,149],[499,75],[219,26]]){
+     if(amount>threshold)out.push({id:'bill'+off,off,label:'₹'+off+' off your bill'});
+   }
+   for(const x of items){
+     const p=config.packs[x.id];
+     if(p&&x.isCombo&&p.base===Number(x.price)&&!out.some(o=>o.pack===x.id))
+       out.push({id:'pack-'+x.id,off:p.base-p.price,pack:x.id,label:'One '+p.name+' at ₹'+p.price});
+   }
+   if(amount>329&&config.fries)out.push({id:'gift',off:0,label:'Free French fries · 1 small pouch'});
+   return out.sort((a,b)=>b.off-a.off);
+ }
+ function settle(items,config,id){
+   const selected=choices(items,config).find(x=>x.id===id);
+   if(!selected)throw Error('Offer unavailable');
+   if(id==='gift'){
+     items.push({id:'S1',name:'FREE French fries (small pouch)',price:0,originalPrice:config.friesPrice,qty:1,discount:config.friesPrice,nyGift:true,isCombo:false,category:'sandwichesAndSides',options:[],extraCheese:false,variantKey:null,variantLabel:null,packType:null,comboOfDay:false});
+   }else{
+     let left=selected.off;
+     for(const x of [...items].sort((a,b)=>b.price-a.price)){
+       if(!left||x.price<=0||(selected.pack&&selected.pack!==x.id))continue;
+       const original={...x};
+       let qty=x.qty;
+       while(left>0&&qty>0){
+         const cut=Math.min(left,original.price);
+         const unit={...original,qty:1,price:original.price-cut,discount:cut,ny27:id};
+         if(qty===original.qty)Object.assign(x,unit);
+         else items.push(unit);
+         left-=cut;qty--;
+       }
+       if(qty)items.push({...original,qty});
+     }
+     if(left)throw Error('Price changed');
+   }
+   return selected;
+ }
+ return {open,catalog,choices,settle};
+})();
+
+const nyLive=()=>NY27.open(getState().settings?.newYear27);
 const express = require('express');
 const v10 = require('./reliabilityV10');
 /* TPP_INVENTORY_V1211 */
@@ -33,7 +95,7 @@ function createOrderRouter(getWhatsAppClient = () => null) {
   /* TPP_TRACKING_POLISH_V12103 */
   async function ensureAutoDriver(order) {return require('../admin/soleDriverV12103').assignSole(order,{getState,updateState,getOrderMeta,appendAudit});}
 
-  router.get('/catalog', (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ success: true, catalog: getCatalog() }); });
+  router.get('/catalog', (req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ success: true, catalog: NY27.catalog(getCatalog(),nyLive()) }); });
   router.get('/history', (req, res) => {
     try { const phone = String(req.query.phone || '').replace(/\D/g, ''); if (!phone) return res.json({ success: true, orders: [] }); return res.json({ success: true, orders: getAllOrders().filter(o=>accountsV125.owns(o,req,phone,v10.owns)).sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)).slice(0,10).map(v10.publicOrder) }); }
     catch (err) { console.error('❌ Order history failed:', err); return res.status(500).json({ success: false, error: 'Could not load order history.' }); }
@@ -97,7 +159,10 @@ function createOrderRouter(getWhatsAppClient = () => null) {
       if (!normalized.length) return res.status(400).json({ success:false, error:'No valid items were found in your cart.' });
       // Securely apply the current Combo of the Day discount only when the cart item
       // explicitly requests it and its pack matches today's configured offer.
-      const cod=currentComboOfDay();
+      const active=nyLive();
+      if((active||body.nyId)&&rawItems.some(x=>x.comboOfDay))
+        return res.status(409).json({success:false,error:'Remove Combo of the Day and refresh the menu.'});
+      const cod=active?null:currentComboOfDay();
       for(const [index,raw] of rawItems.entries()){
         if(!raw.comboOfDay) continue;
         if(!cod || cod.enabled===false) return res.status(409).json({success:false,error:'The daily offer has changed. Please review your cart.'});
@@ -110,13 +175,34 @@ function createOrderRouter(getWhatsAppClient = () => null) {
       }
       if(!quoteOnly){try{inventoryRelease1211=invV1211.lock(getState());}catch(e){return res.status(409).json({success:false,error:e.message});}}
       const stockError1211=invV1211.check(getState(),normalized);if(stockError1211)return res.status(409).json({success:false,error:stockError1211});
-      const subtotal = normalized.reduce((sum,item)=>sum + item.price * item.qty,0); const delivery = calculateDelivery(zoneId, subtotal);
+      let subtotal = normalized.reduce((sum,item)=>sum + item.price * item.qty,0); const delivery = calculateDelivery(zoneId, subtotal);
       if (!delivery.valid) return res.status(400).json({ success:false,error:delivery.error,code:'MINIMUM_ORDER',minimumOrder:delivery.minimumOrder,amountNeeded:delivery.amountNeeded||0 });
+      const nyConfig=NY27.catalog(getCatalog(),active).ny27;
+      if(active || body.nyId){
+        // Never stack seasonal deals with coupon codes, reward discounts or gifts.
+        if(String(body.couponCode||'').trim() || Number(body.rewardPoints||0)!==0 || String(body.rewardItem||'').trim())
+          return res.status(409).json({success:false,error:'One New Year offer only. Remove coupons and reward redemption.'});
+        const offers=NY27.choices(normalized,nyConfig);
+        const deal=offers.find(o=>o.id===body.nyId);
+        if(((offers.length||body.nyId)&&!deal) ||
+           (deal && (body.nyTotal!==subtotal+delivery.charge-deal.off ||
+            normalized.some((x,i)=>typeof rawItems[i].price!=='number'||rawItems[i].price!==x.price)))){
+          return res.status(409).json({success:false,error:'Offers or prices changed. Refresh the app and review your cart.'});
+        }
+        if(deal){
+          NY27.settle(normalized,nyConfig,deal.id);
+          const stockAfterNY=invV1211.check(getState(),normalized);
+          if(stockAfterNY)return res.status(409).json({success:false,error:stockAfterNY});
+          subtotal=normalized.reduce((s,x)=>s+x.price*x.qty,0);
+          if(subtotal+delivery.charge!==body.nyTotal)throw Error('Total mismatch');
+        }
+      }
       let coupon;
-      try{coupon=offersV124.evaluate({settings:getState().settings,orders:getAllOrders(),req,phone,items:normalized,subtotal,charge:delivery.charge,code:body.couponCode});}catch(e){return res.status(409).json({success:false,error:e.message});}
+      try{if(!active)coupon=offersV124.evaluate({settings:getState().settings,orders:getAllOrders(),req,phone,items:normalized,subtotal,charge:delivery.charge,code:body.couponCode});}catch(e){return res.status(409).json({success:false,error:e.message});}
       if(coupon && normalized.some((x,i)=>typeof rawItems[i].price!=='number'||rawItems[i].price!==x.price))return res.status(409).json({success:false,error:'Menu prices changed. Review your cart.'});
       if(coupon)delivery.charge-=coupon.deliveryDiscount;
       let rewards;try{rewards=rewardsV126.calculate({state:getState(),orders:getAllOrders(),account:req.tppAccount,body,subtotal,coupon,items:normalized});}catch(e){return res.status(409).json({success:false,error:e.message});}
+      if(active&&(rewards?.redeem||Number(rewards?.discount||0)!==0))return res.status(409).json({success:false,error:'Rewards cannot be redeemed during the New Year offer.'});
       if(rewards?.redeem && normalized.some((x,i)=>typeof rawItems[i].price!=='number'||rawItems[i].price!==x.price))return res.status(409).json({success:false,error:'Menu prices changed. Review your cart.'});
       const total = subtotal + delivery.charge - (coupon?.discount||0) - (rewards?.discount||0);
       /* TPP_ORDER_INTEGRITY_V159 */

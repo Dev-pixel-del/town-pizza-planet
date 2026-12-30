@@ -1,3 +1,225 @@
+;
+'use strict';
+const NY27=(()=>{
+ const rates={
+  C1:[149,140],C2:[209,197],C3:[249,235],C4:[299,282],C5:[579,547],C6:[489,462],
+  C7:[249,235],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
+  familychoicemix:[849,809],mexicanmahacombo:[899,857],nonvegmaharaja:[949,905],vegmaharaja:[749,714]
+ };
+ const open=(enabled,now=Date.now())=>enabled===true&&now>=Date.parse('2026-12-31T00:00:00+05:30')&&now<Date.parse('2027-01-02T00:00:00+05:30');
+ function catalog(c,on){
+   if(!on)return c;
+   const packs={};
+   for(const p of [...c.combos,...c.familyPacks]){
+     const rule=rates[p.id]||rates[p.name.toLowerCase().replace(/[^a-z]/g,'')];
+     if(rule&&rule[0]===Number(p.price)&&p.available!==false&&!p.autoUnavailable)
+       packs[p.id]={price:rule[1],base:rule[0],name:p.name};
+   }
+   const fries=c.categories.flatMap(x=>x.items).find(x=>x.id==='S1'&&x.available!==false&&Number(x.price)>0);
+   return {...c,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
+ }
+ function choices(items,config){
+   if(!config||!items.length||items.some(x=>x.comboOfDay))return [];
+   const amount=items.reduce((s,x)=>s+x.qty*x.price,0);
+   const out=[];
+   for(const [threshold,off] of [[1099,149],[499,75],[219,26]]){
+     if(amount>threshold)out.push({id:'bill'+off,off,label:'₹'+off+' off your bill'});
+   }
+   for(const x of items){
+     const p=config.packs[x.id];
+     if(p&&x.isCombo&&p.base===Number(x.price)&&!out.some(o=>o.pack===x.id))
+       out.push({id:'pack-'+x.id,off:p.base-p.price,pack:x.id,label:'One '+p.name+' at ₹'+p.price});
+   }
+   if(amount>329&&config.fries)out.push({id:'gift',off:0,label:'Free French fries · 1 small pouch'});
+   return out.sort((a,b)=>b.off-a.off);
+ }
+ function settle(items,config,id){
+   const selected=choices(items,config).find(x=>x.id===id);
+   if(!selected)throw Error('Offer unavailable');
+   if(id==='gift'){
+     items.push({id:'S1',name:'FREE French fries (small pouch)',price:0,originalPrice:config.friesPrice,qty:1,discount:config.friesPrice,nyGift:true,isCombo:false,category:'sandwichesAndSides',options:[],extraCheese:false,variantKey:null,variantLabel:null,packType:null,comboOfDay:false});
+   }else{
+     let left=selected.off;
+     for(const x of [...items].sort((a,b)=>b.price-a.price)){
+       if(!left||x.price<=0||(selected.pack&&selected.pack!==x.id))continue;
+       const original={...x};
+       let qty=x.qty;
+       while(left>0&&qty>0){
+         const cut=Math.min(left,original.price);
+         const unit={...original,qty:1,price:original.price-cut,discount:cut,ny27:id};
+         if(qty===original.qty)Object.assign(x,unit);
+         else items.push(unit);
+         left-=cut;qty--;
+       }
+       if(qty)items.push({...original,qty});
+     }
+     if(left)throw Error('Price changed');
+   }
+   return selected;
+ }
+ return {open,catalog,choices,settle};
+})();
+
+let nyPick='',nyReview=false;
+const nyConfig=()=>state.catalog?.ny27;
+const nyOptions=()=>NY27.choices(state.cart,nyConfig());
+const nyChosen=()=>{const list=nyOptions();return list.find(o=>o.id===nyPick)||list[0]};
+const nyNet=()=>cartSubtotal()-(nyChosen()?.off||0);
+// NY27 animated, responsive and self-contained fireworks.
+const nyMotion={canvas:null,raf:0,particles:[],shots:[],next:0,last:0,width:0,height:0,dpr:1,userOff:false};
+const nyReduced=()=>Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+let nyClock=0;
+function nyMotionLabel(){return nyReduced()?'Reduced motion enabled':nyMotion.userOff?'Play animation':'Pause animation';}
+function nyCountDown(){
+ const end=Date.parse('2027-01-02T00:00:00+05:30');
+ const seconds=Math.max(0,Math.floor((end-Date.now())/1000));
+ const vals=[Math.floor(seconds/86400),Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,seconds%60];
+ document.querySelectorAll('[data-ny-count]').forEach((el,i)=>{const value=String(vals[i%4]).padStart(2,'0');if(el.textContent!==value)el.textContent=value;});
+}
+function nyStopMotion(){
+ if(nyMotion.raf)cancelAnimationFrame(nyMotion.raf);
+ nyMotion.raf=0;nyMotion.particles=[];nyMotion.shots=[];nyMotion.canvas=null;nyMotion.width=0;nyMotion.height=0;
+}
+function nyScheduleMotion(){
+ requestAnimationFrame(()=>{
+  nyCountDown();
+  if(!nyClock)nyClock=setInterval(()=>{nyCountDown();if(!nyConfig()){clearInterval(nyClock);nyClock=0;nyStopMotion();}},1000);
+  const cv=document.querySelector('.nyfireworks');
+  const button=document.querySelector('[data-ny-motion]');
+  document.documentElement.classList.toggle('ny-motion-off',nyMotion.userOff||nyReduced());
+  if(button)button.textContent=nyMotionLabel();
+  if(!cv||!nyConfig()||nyMotion.userOff||nyReduced()||document.hidden){
+   nyStopMotion();if(cv)cv.getContext('2d')?.clearRect(0,0,cv.width,cv.height);return;
+  }
+  if(cv===nyMotion.canvas&&nyMotion.raf)return;
+  nyStopMotion();nyMotion.canvas=cv;nyMotion.next=0;nyMotion.last=0;
+  const ctx=cv.getContext('2d');if(!ctx)return;
+  const palette=['#ffdf86','#fff5c5','#ff7bbb','#9bd4ff','#b7a1ff','#67f2c9'];
+  function size(){
+   const rect=cv.getBoundingClientRect(),w=Math.max(1,rect.width),h=Math.max(1,rect.height),dpr=Math.min(window.devicePixelRatio||1,1.5);
+   if(w!==nyMotion.width||h!==nyMotion.height||dpr!==nyMotion.dpr||!cv.width){
+    cv.width=Math.ceil(w*dpr);cv.height=Math.ceil(h*dpr);nyMotion.width=w;nyMotion.height=h;nyMotion.dpr=dpr;
+   }
+  }
+  function explode(x,y,color,wide){
+   const count=wide?38:23;
+   for(let j=0;j<count;j++){
+    const a=j/count*Math.PI*2+Math.random()*.16,v=23+Math.random()*68;
+    nyMotion.particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:.8+Math.random()*.9,max:1.7,color,r:1+Math.random()*1.6});
+   }
+   for(let j=0;j<9;j++)nyMotion.particles.push({x:x+(Math.random()-.5)*30,y,vx:(Math.random()-.5)*48,vy:-20+Math.random()*26,life:2.1+Math.random(),max:3.1,color:palette[j%palette.length],confetti:true,spin:(Math.random()-.5)*7,angle:Math.random()*6.28});
+  }
+  function frame(t){
+   if(!cv.isConnected||!nyConfig()||document.hidden||nyMotion.userOff||nyReduced()){nyStopMotion();return;}
+   nyMotion.raf=requestAnimationFrame(frame);
+   if(nyMotion.last&&t-nyMotion.last<30)return;
+   const dt=Math.min(.07,(t-(nyMotion.last||t))/1000);nyMotion.last=t;size();
+   const {width:w,height:h,dpr}=nyMotion;
+   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+   if(t>nyMotion.next){
+    const x=w*(.14+Math.random()*.75),y=h*(.12+Math.random()*.43),color=palette[Math.floor(Math.random()*palette.length)];
+    nyMotion.shots.push({x,y:h,ty:y,vy:-Math.max(180,h*.78),color});
+    nyMotion.next=t+800+Math.random()*640;
+   }
+   ctx.globalCompositeOperation='lighter';
+   for(const s of nyMotion.shots){
+    const prev=s.y;s.y+=s.vy*dt;
+    ctx.globalAlpha=.76;ctx.strokeStyle=s.color;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(s.x,Math.max(s.ty,s.y));ctx.lineTo(s.x,prev+16);ctx.stroke();
+    if(s.y<=s.ty){explode(s.x,s.ty,s.color,w>600);s.dead=true;}
+   }
+   nyMotion.shots=nyMotion.shots.filter(s=>!s.dead).slice(-4);
+   for(const p of nyMotion.particles){
+    p.life-=dt;p.vy+=(p.confetti?48:23)*dt;p.vx*=.99;p.vy*=.99;p.x+=p.vx*dt;p.y+=p.vy*dt;
+    if(p.life<=0)continue;
+    ctx.globalAlpha=Math.max(0,Math.min(.95,p.life/p.max));ctx.fillStyle=p.color;ctx.strokeStyle=p.color;
+    if(p.confetti){p.angle+=p.spin*dt;ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.angle);ctx.fillRect(-1.5,-3.5,3,7);ctx.restore();continue;}
+    ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,Math.PI*2);ctx.fill();
+    ctx.lineWidth=.75;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x-p.vx*.055,p.y-p.vy*.055);ctx.stroke();
+   }
+   nyMotion.particles=nyMotion.particles.filter(p=>p.life>0).slice(-180);
+   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
+  }
+  nyMotion.raf=requestAnimationFrame(frame);
+ });
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)nyStopMotion();else if(nyConfig())nyScheduleMotion();});
+document.addEventListener('click',e=>{
+ const btn=e.target.closest?.('[data-ny-motion]');if(!btn)return;
+ if(nyReduced()){btn.textContent='Motion reduced by device setting';return;}
+ nyMotion.userOff=!nyMotion.userOff;nyScheduleMotion();
+});
+
+function nyBanner(){
+ nyScheduleMotion();
+ const conf=nyConfig();
+ document.documentElement.classList.toggle('ny27',!!conf);
+ if(!conf||['tracking','language'].includes(state.view))return '';
+ const kn=state.language==='kn';
+ const heading=kn?'ಹೊಸ ವರ್ಷದ ಆಫರ್':'New Year specials';
+ const top=kn?'₹149 ವರೆಗೆ ರಿಯಾಯಿತಿ':'Save up to ₹149';
+ const rule=kn?'ಆನ್‌ಲೈನ್ ಮಾತ್ರ · ಒಂದು ಆರ್ಡರ್‌ಗೆ ಒಂದೇ ಆಫರ್':'Online only · Choose one deal per order';
+ if(state.view!=='home')return '<div class="nystrip">✦ 2027 &nbsp; '+top+' · '+rule+'</div>';
+ const star=state.catalog.combos.find(p=>p.id==='C5'&&conf.packs[p.id]);
+ return `<section class="nyhero">
+ <canvas class="nyfireworks" aria-hidden="true"></canvas><div class="nyburst"></div>
+ ${star?'<img class="nyfood" alt="" src="'+escapeHtml(packImg(star.image,'combo'))+'">':''}
+ <div class="nyintro"><small>31 DEC · 1 JAN &nbsp; / &nbsp; 2027</small>
+ <div>${heading}</div><span class="nyyear" aria-label="Happy New Year 2027">2027</span><strong>${top}</strong></div>
+ <div class="nydeals">${[[26,219],[75,499],[149,1099]].map(([off,min])=>`<div><b>₹${off} OFF</b><span>${kn?'₹'+min+'ಕ್ಕಿಂತ ಹೆಚ್ಚು':'Above ₹'+min}</span></div>`).join('')}</div>
+ ${conf.fries?'<div class="nygift">'+(kn?'₹329ಕ್ಕಿಂತ ಹೆಚ್ಚು ಖರೀದಿಸಿದರೆ ಸಣ್ಣ ಪ್ಯಾಕ್ ಫ್ರೆಂಚ್ ಫ್ರೈಸ್ ಉಚಿತ':'Free small fries pouch on orders above ₹329')+'</div>':''}
+ <div class="nycountdown"><span style="background:none;border:0;padding:0">Sale ends in</span><div>${["DAYS","HRS","MIN","SEC"].map(x=>`<span><b data-ny-count>00</b><small>${x}</small></span>`).join("")}</div></div><div class="nylinks"><button data-view="combos">${escapeHtml(t('combos'))} ↗</button><button data-view="family">${escapeHtml(t('family'))} ↗</button></div>
+ <div class="nyfooterline"><div class="nyrule">${rule}</div><button type="button" class="nymotionbtn" data-ny-motion>${nyMotionLabel()}</button></div></section>`;
+}
+function nyPrice(pack){
+ const p=nyConfig()?.packs[pack.id];
+ if(!p)return money(pack.price);
+ return `<div class="nyprice"><del>${money(p.base)}</del> <b>${money(p.price)}</b><span>Save ₹${p.base-p.price}</span></div><small class="nyunit">One pack · Select at checkout</small>`;
+}
+function nyBox(){
+ if(!nyConfig())return '';
+ const list=nyOptions(),picked=nyChosen(),sum=cartSubtotal();
+ const next=[[220,'₹26 off'],...(nyConfig().fries?[[330,'free small fries']]:[]),[500,'₹75 off'],[1100,'₹149 off']].find(x=>x[0]>sum);
+ return `<div class="nybox"><strong>New Year 2027 · One offer per order</strong><small>Coupons and reward redemption are paused during the sale.</small>
+ ${list.length?`<select data-ny-choice aria-label="Choose one New Year offer">${list.map(o=>`<option value="${escapeHtml(o.id)}" ${o.id===picked.id?'selected':''}>${escapeHtml(o.label)}${o.pack?' (save ₹'+o.off+')':''}</option>`).join('')}</select>
+ <div>${picked.off?'You save ₹'+picked.off:'Free small fries added'} · Food total ₹${nyNet()}</div>`:''}
+ ${next?'<div>Add ₹'+(next[0]-sum)+' more for '+next[1]+'</div>':''}
+ ${nyReview?'<b>Offers changed. Review the total before ordering.</b>':''}</div>`;
+}
+function nyRefresh(){
+ const side=document.querySelector('[data-ny-side]');if(side)side.textContent=money(nyNet());
+ for(const slot of document.querySelectorAll('[data-ny-slot]')){
+  const markup=nyBox();
+  if(slot.dataset.last!==markup){slot.innerHTML=markup;slot.dataset.last=markup}
+ }
+}
+document.addEventListener('change',e=>{
+ if(!e.target.matches('[data-ny-choice]'))return;
+ nyPick=e.target.value;nyReview=false;nyRefresh();updateCartBadge();
+ document.getElementById('cartTotal').textContent=money(nyNet());
+ if(state.view==='checkout')updateDeliverySummary();
+});
+function nyUpdate(c){
+ const old=JSON.stringify(nyConfig());
+ state.catalog=c;
+ if(c.ny27&&state.cart.some(x=>x.comboOfDay)){
+   for(const x of state.cart.filter(x=>x.comboOfDay)){
+     const pack=packById(x.id);
+     x.price=Number(pack?.price??x.originalPrice);x.comboOfDay=false;
+     x.name=pack?.name||x.name;x.discount=0;
+   }
+   saveCart();nyReview=true;
+ }
+ const changed=old!==JSON.stringify(c.ny27);
+ if(changed){
+   nyPick='';
+   if(c.ny27){offerQuoteV124=null;offerCodeV124='';offerDraftV124='';rewardQuote126=null;}
+   if(old&&state.cart.length)nyReview=true;
+ }
+ document.documentElement.classList.toggle('ny27',!!c.ny27);
+ return changed;
+}
+
+/* NY27 customer */
 /* Town Pizza Planet — Animated online ordering website — build 2026-09-03-v9 */
 /* Town Pizza Planet — Animated online ordering website */
 
@@ -177,7 +399,7 @@ const state = {
   etaTimer:null,
   vegMode:localStorage.getItem('tpp_veg_mode')==='true',
   nonVegMode:localStorage.getItem('tpp_nonveg_mode')==='true',
-  theme:localStorage.getItem('tpp_theme')==='dark'?'dark':'light',
+  theme:localStorage.getItem('tpp_theme_ny27')==='light'?'light':'dark',
   pizzaCustomizerId:null,
   menuSpecial:null
 };
@@ -241,7 +463,7 @@ function img(name){const v=String(name||'');return v.startsWith('/')?v:`/product
 function packImg(name,type){const v=String(name||'');if(v.startsWith('/'))return v;return type==='family'?`/family-packs/${encodeURIComponent(v)}`:`/combo-images/${encodeURIComponent(v)}`;}
 function cartCount(){return state.cart.reduce((sum,x)=>sum+Number(x.qty||0),0);}
 function cartSubtotal(){return state.cart.reduce((sum,x)=>sum+Number(x.price||0)*Number(x.qty||0),0);}
-function saveCart(){saveJson('tpp_cart',state.cart);updateCartBadge();}
+function saveCart(){if(!state.cart.length)nyPick='';saveJson('tpp_cart',state.cart);updateCartBadge();}
 function captureCheckoutDraft(){
   if(state.view!=='checkout')return;
   const draft={
@@ -263,15 +485,15 @@ function restoreCheckoutDraft(){
   const z=document.getElementById('deliveryZone');if(z&&draft.zone&&[...z.options].some(o=>o.value===draft.zone))z.value=draft.zone;
   if(z){state.selectedZone=z.value;updateDeliverySummary();}
 }
-function updateCartBadge(){const count=cartCount();const total=cartSubtotal();if(cartCountEl)cartCountEl.textContent=String(count);if(mobileCartCountEl)mobileCartCountEl.textContent=String(count);if(mobileCartTotalEl)mobileCartTotalEl.textContent=money(total);if(mobileCartBar){mobileCartBar.classList.toggle('visible',count>0);mobileCartBar.setAttribute('aria-hidden',String(count===0));}}
+function updateCartBadge(){const count=cartCount();const total=nyNet();if(cartCountEl)cartCountEl.textContent=String(count);if(mobileCartCountEl)mobileCartCountEl.textContent=String(count);if(mobileCartTotalEl)mobileCartTotalEl.textContent=money(total);if(mobileCartBar){mobileCartBar.classList.toggle('visible',count>0);mobileCartBar.setAttribute('aria-hidden',String(count===0));}}
 function saveFavorites(){saveJson('tpp_favorites',[...state.favorites]);}
 function escapeHtml(value){return String(value??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));}
 function preserveRender(html){const y=window.scrollY;app.innerHTML=`<div class="view-enter">${html}</div>`;updateCartBadge();requestAnimationFrame(()=>window.scrollTo({top:y,behavior:'instant'}));}
 function applyTheme(){document.documentElement.dataset.theme=state.theme;document.documentElement.style.colorScheme=state.theme;updateThemeHeader();}
 function updateThemeHeader(){if(themeToggleBtn){const light=state.theme==='light';themeToggleBtn.setAttribute('aria-pressed',String(light));themeToggleBtn.title=light?t('darkMode'):t('lightMode');themeToggleBtn.innerHTML=`<span class="theme-icon">${light?'🌙':'☀️'}</span><span>${escapeHtml(light?t('darkMode'):t('lightMode'))}</span>`;}const meta=document.getElementById('themeColorMeta');if(meta)meta.content=state.theme==='light'?'#f5ecdc':'#120f0d';}
-function toggleTheme(){state.theme=state.theme==='light'?'dark':'light';localStorage.setItem('tpp_theme',state.theme);applyTheme();}
+function toggleTheme(){state.theme=state.theme==='light'?'dark':'light';localStorage.setItem('tpp_theme_ny27',state.theme);applyTheme();}
 function applyLanguageDir(){document.documentElement.lang=state.language==='kn'?'kn':state.language==='hi'?'hi':state.language==='ur'?'ur':'en';document.documentElement.dir=state.language==='ur'?'rtl':'ltr';}
-function render(html,preserveScroll=false){const gate=(!orderingOpen()&&state.view!=='language'&&state.view!=='tracking')?closedOrderingBanner():'';const full=gate+html;destroyLocationMap();if(preserveScroll)preserveRender(full);else{app.innerHTML=`<div class="view-enter">${full}</div>`;updateCartBadge();requestAnimationFrame(()=>window.scrollTo({top:0,behavior:'instant'}));} applyLanguageDir(); applyTheme(); updateLanguageHeader(); updateVegHeader(); updateNonVegHeader(); premiumNavSync();requestAnimationFrame(()=>{if(state.view==='checkout'&&state.pendingLocation)initLocationPicker();});}
+function render(html,preserveScroll=false){const gate=(!orderingOpen()&&state.view!=='language'&&state.view!=='tracking')?closedOrderingBanner():'';const full=gate+nyBanner()+html;destroyLocationMap();if(preserveScroll)preserveRender(full);else{app.innerHTML=`<div class="view-enter">${full}</div>`;updateCartBadge();requestAnimationFrame(()=>window.scrollTo({top:0,behavior:'instant'}));} applyLanguageDir(); applyTheme(); updateLanguageHeader(); updateVegHeader(); updateNonVegHeader(); premiumNavSync();requestAnimationFrame(()=>{if(state.view==='checkout'&&state.pendingLocation)initLocationPicker();});}
 function setView(view,preserveScroll=false){state.view=view;renderView(preserveScroll);}
 function openCart(){renderCartDrawer();cartDrawer.classList.add('open');scrim.classList.add('open');cartDrawer.setAttribute('aria-hidden','false');}
 function closeCart(){cartDrawer.classList.remove('open');scrim.classList.remove('open');cartDrawer.setAttribute('aria-hidden','true');}
@@ -477,7 +699,7 @@ function menu(preserve=false){
 }
 function bestsellers(preserve=false){const cards=filterVegItems(state.catalog.bestsellers).map(productCard).join('');render(`<div class="section-head"><div><button class="back-btn" data-view="home">← ${escapeHtml(t('home'))}</button><p class="eyebrow">${escapeHtml(t('popularNow'))}</p><h2>🔥 ${escapeHtml(t('bestsellers'))}</h2></div></div><div class="product-grid">${cards}</div>`,preserve);}
 function packs(type,preserve=false){const all=type==='family'?state.catalog.familyPacks:state.catalog.combos;const arr=filterVegPacks(all);render(`<div class="section-head"><div><button class="back-btn" data-view="home">← ${escapeHtml(t('home'))}</button><p class="eyebrow">${escapeHtml(t('popularNow'))}</p><h2>${type==='family'?'👨‍👩‍👧‍👦 '+escapeHtml(t('family')):'🎁 '+escapeHtml(t('combos'))}</h2></div></div><div class="packs">${arr.map(packCard).join('')}</div>`,preserve);}
-function packCard(pack){const type=state.catalog.familyPacks.some(x=>x.id===pack.id)?'family':'combo';const existing=state.cart.find(x=>x.id===pack.id&&x.isCombo);const sold=!isAvailable(pack); const closed=!orderingOpen();return `<article class="pack-card ${sold?'sold':''}" data-pack-card-id="${escapeHtml(pack.id)}"><div class="pack-media"><img src="${packImg(pack.image,type)}" alt="${escapeHtml(pack.name)}" loading="lazy"><span class="pack-tag">${type==='family'?'FAMILY':'COMBO'}</span>${sold?`<div class="sold-overlay">${escapeHtml(t('soldOut'))}</div>`:''}</div><div class="pack-body">${nameMarkup(pack.id,pack.name,'pack-name')}<p>${escapeHtml(pack.description||'')}</p><div class="price">${money(pack.price)}</div>${existing?`<div class="pack-added">✓ ${escapeHtml(t('added'))} × ${existing.qty}</div><div class="qty-line pack-qty"><div class="qty"><button data-pack-change="${pack.id}" data-delta="-1" ${closed?'disabled':''}>−</button><span>${existing.qty}</span><button class="primary-btn" data-add-pack="${pack.id}" ${closed?'disabled':''}>${closed?'Restaurant closed':escapeHtml(t('add'))}</button></div></div>`:`<button class="primary-btn wide" data-add-pack="${pack.id}" ${sold||closed?'disabled':''}>${sold?escapeHtml(t('soldOut')):(closed?'Restaurant closed':escapeHtml(t('addToCart')))}</button>`}</div></article>`;}
+function packCard(pack){const type=state.catalog.familyPacks.some(x=>x.id===pack.id)?'family':'combo';const existing=state.cart.find(x=>x.id===pack.id&&x.isCombo);const sold=!isAvailable(pack); const closed=!orderingOpen();return `<article class="pack-card ${sold?'sold':''}" data-pack-card-id="${escapeHtml(pack.id)}"><div class="pack-media"><img src="${packImg(pack.image,type)}" alt="${escapeHtml(pack.name)}" loading="lazy"><span class="pack-tag">${type==='family'?'FAMILY':'COMBO'}</span>${sold?`<div class="sold-overlay">${escapeHtml(t('soldOut'))}</div>`:''}</div><div class="pack-body">${nameMarkup(pack.id,pack.name,'pack-name')}<p>${escapeHtml(pack.description||'')}</p><div class="price">${nyPrice(pack)}</div>${existing?`<div class="pack-added">✓ ${escapeHtml(t('added'))} × ${existing.qty}</div><div class="qty-line pack-qty"><div class="qty"><button data-pack-change="${pack.id}" data-delta="-1" ${closed?'disabled':''}>−</button><span>${existing.qty}</span><button class="primary-btn" data-add-pack="${pack.id}" ${closed?'disabled':''}>${closed?'Restaurant closed':escapeHtml(t('add'))}</button></div></div>`:`<button class="primary-btn wide" data-add-pack="${pack.id}" ${sold||closed?'disabled':''}>${sold?escapeHtml(t('soldOut')):(closed?'Restaurant closed':escapeHtml(t('addToCart')))}</button>`}</div></article>`;}
 
 function refreshVisibleProductCard(id){
   const card=document.querySelector(`[data-card-id="${CSS.escape(String(id))}"]`); if(!card)return;
@@ -529,13 +751,13 @@ function renderView(preserve=false){updateCartBadge();if(!state.catalog)return l
 function productSearchResults(query){const q=query.trim().toLowerCase();if(!q)return{items:[],packs:[]};const items=filterVegItems(getAllProducts()).filter(x=>x.name.toLowerCase().includes(q)||localizedName(x.id,x.name).toLowerCase().includes(q));const packsArr=filterVegPacks([...state.catalog.combos,...state.catalog.familyPacks].filter(x=>x.name.toLowerCase().includes(q)||localizedName(x.id,x.name).toLowerCase().includes(q)));return{items,packs:packsArr};}
 function searchPage(preserve=false){const r=productSearchResults(state.search);render(`<div class="section-head"><div><button class="back-btn" data-view="home">← ${escapeHtml(t('home'))}</button><p class="eyebrow">${escapeHtml(t('searchTitle'))}</p><h2>“${escapeHtml(state.search)}”</h2></div></div><div class="product-grid">${r.items.map(productCard).join('')}</div><div class="packs">${r.packs.map(packCard).join('')}</div>${(!r.items.length&&!r.packs.length)?`<div class="empty-state"><div style="font-size:48px">🔎</div><p>${escapeHtml(t('noResults'))}</p></div>`:''}`,preserve);}
 
-function renderCartDrawer(){const suggested=cartRecommendations();document.getElementById('cartItems').innerHTML=state.cart.length?`${state.cart.map(cartRow).join('')}${suggested?`<div class="recommendations"><p class="eyebrow">${escapeHtml(t('completeMeal'))}</p><h3>${escapeHtml(t('popularPairing'))}</h3><div class="rec-grid">${suggested.map(recommendationCard).join('')}</div></div>`:''}`:`<div class="empty-state"><div style="font-size:52px">🛒</div><p>${escapeHtml(t('cartEmpty'))}</p><button class="primary-btn" data-view="menu">${escapeHtml(t('browseMenu'))}</button></div>`;document.getElementById('cartTotal').textContent=money(cartSubtotal());const checkoutBtn=document.querySelector('[data-checkout]');if(checkoutBtn)checkoutBtn.disabled=!state.cart.length||!orderingOpen();}
+function renderCartDrawer(){const suggested=cartRecommendations();document.getElementById('cartItems').innerHTML=state.cart.length?`<div data-ny-slot>${nyBox()}</div>${state.cart.map(cartRow).join('')}${suggested?`<div class="recommendations"><p class="eyebrow">${escapeHtml(t('completeMeal'))}</p><h3>${escapeHtml(t('popularPairing'))}</h3><div class="rec-grid">${suggested.map(recommendationCard).join('')}</div></div>`:''}`:`<div class="empty-state"><div style="font-size:52px">🛒</div><p>${escapeHtml(t('cartEmpty'))}</p><button class="primary-btn" data-view="menu">${escapeHtml(t('browseMenu'))}</button></div>`;document.getElementById('cartTotal').textContent=money(nyNet());const checkoutBtn=document.querySelector('[data-checkout]');if(checkoutBtn)checkoutBtn.disabled=!state.cart.length||!orderingOpen();}
 function cartRow(x){const english=x.englishName||x.name.replace(/ \+ Extra Cheese$/,'');const name=state.language==='en'?x.name:localizedName(x.id,english)+(x.extraCheese?` + ${t('extraCheese')}`:'');return `<div class="cart-row"><img src="${x.isCombo?packImg(x.image,x.packType):img(x.image)}" alt="${escapeHtml(name)}"><div class="cart-info">${state.language==='en'?`<h4>${escapeHtml(name)}</h4>`:`<h4 class="local-name">${escapeHtml(name)}</h4><small class="english-name">${escapeHtml(english)}</small>`}<small>${money(x.price)} each</small><div class="qty cart-qty"><button data-cart-change="${x.key}" data-delta="-1">−</button><span>${x.qty}</span><button data-cart-change="${x.key}" data-delta="1">+</button></div></div><strong>${money(x.price*x.qty)}</strong></div>`;}
 function clearCart(){state.cart=[];saveCart();renderCartDrawer();}
 function cartRecommendations(){if(!state.catalog||!state.cart.length)return[];const ids=new Set(state.cart.map(x=>x.id));const want=[];if(state.cart.some(x=>/^P/.test(x.id)))want.push(...getAllProducts().filter(x=>/^S(1|8|9)$/.test(x.id)));if(state.cart.some(x=>/^S/.test(x.id)))want.push(...getAllProducts().filter(x=>/^M(4|7|8)$/.test(x.id)));if(state.cart.some(x=>/^B/.test(x.id)))want.push(...getAllProducts().filter(x=>/^S(1|2|8)$/.test(x.id)));if(!want.length)want.push(...getAllProducts().filter(x=>/^M(4|8)$/.test(x.id)));return filterVegItems(want).filter(x=>!ids.has(x.id)&&isAvailable(x)).slice(0,3);}
 function recommendationCard(item){return `<div class="rec-card"><img src="${img(item.image)}" alt=""><div>${nameMarkup(item.id,item.name,'rec-name')}<span>${money(item.price)}</span></div><button data-add="${item.id}">+</button></div>`;}
 
-function calculateClientDelivery(zoneId=state.selectedZone,subtotal=cartSubtotal()){const z=state.catalog.deliveryZones.find(x=>x.id===zoneId);if(!z)return{valid:false,charge:0,total:subtotal,error:t('chooseDelivery')};const amount=Number(subtotal)||0;if(amount<z.minOrder)return{valid:false,charge:z.deliveryCharge,total:amount+z.deliveryCharge,error:`${t('minimum')}: ${money(z.minOrder)} (${money(z.minOrder-amount)} ${t('extraNeeded')})`,zone:z,amountToFree:Math.max(0,Number(z.freeAbove||0)-amount)};const free=amount>=z.freeAbove;const amountToFree=Math.max(0,Number(z.freeAbove||0)-amount);const charge=free?0:z.deliveryCharge;return{valid:true,charge,total:amount+charge,free,zone:z,amountToFree};}
+function calculateClientDelivery(zoneId=state.selectedZone,subtotal=cartSubtotal()){const z=state.catalog.deliveryZones.find(x=>x.id===zoneId);if(!z)return{valid:false,charge:0,total:subtotal,error:t('chooseDelivery')};const amount=Number(subtotal)||0;if(amount<z.minOrder)return{valid:false,charge:z.deliveryCharge,total:amount+z.deliveryCharge,error:`${t('minimum')}: ${money(z.minOrder)} (${money(z.minOrder-amount)} ${t('extraNeeded')})`,zone:z,amountToFree:Math.max(0,Number(z.freeAbove||0)-amount)};const free=amount>=z.freeAbove;const amountToFree=Math.max(0,Number(z.freeAbove||0)-amount);const charge=free?0:z.deliveryCharge;return{valid:true,charge,total:amount+charge-(nyChosen()?.off||0),free,zone:z,amountToFree};}
 
 function checkout(){
   if(!state.cart.length){openCart();return;}
@@ -553,9 +775,9 @@ function checkout(){
       <div class="gps-card ${loc?'captured':''}"><div class="gps-icon">📍</div><div class="gps-copy"><strong>${escapeHtml(loc?t('locationConfirmed'):t('gpsTitle'))}</strong><p>${loc?`${escapeHtml(loc.source==='map_pin'?t('locationMovedPin'):t('locationUsingGps'))} • ±${Math.round(loc.accuracy||0)} m`:escapeHtml(t('gpsHint'))}</p>${loc?`<small>${loc.latitude.toFixed(6)}, ${loc.longitude.toFixed(6)} · <a href="https://maps.google.com/?q=${loc.latitude},${loc.longitude}" target="_blank" rel="noopener">${escapeHtml(t('map'))}</a></small>`:''}<div id="gpsError" class="gps-error"></div></div><button type="button" class="primary-btn gps-btn" data-get-gps>${loc?'📍 '+escapeHtml(t('changeLocation')):'📍 '+escapeHtml(t('useGPS'))}</button></div>
       ${state.pendingLocation?`<div class="location-picker-card"><div class="location-picker-head"><div><p class="eyebrow">${escapeHtml(t('locationCheckTitle'))}</p><h3>📍 ${escapeHtml(t('locationCheckTitle'))}</h3></div></div><p class="location-picker-hint">${escapeHtml(state.pendingLocation.manualRequired?t('movePin'):t('locationCheckHint'))}</p><div id="locationMap" class="location-map"><div class="location-map-loading">${escapeHtml(t('locationMapLoading'))}</div></div><div class="location-picker-status"><strong id="locationPinStatus">${escapeHtml(state.pendingLocation.manualMoved?t('locationMovedPin'):t('locationUsingGps'))}</strong><span id="locationAccuracyStatus">±${Math.round(state.pendingLocation.accuracy||0)} m</span></div><div class="location-picker-actions"><button type="button" class="primary-btn wide" data-location-confirm ${state.pendingLocation.manualRequired&&!state.pendingLocation.manualMoved?'disabled':''}>✅ ${escapeHtml(t('confirmLocation'))}</button><button type="button" class="secondary-btn wide" data-location-retry>📍 ${escapeHtml(t('retryLocation'))}</button></div><small class="location-picker-note">${escapeHtml(t('locationManualNote'))}</small></div>`:''}
       <div class="payment-card"><span>💵</span><div><strong>${escapeHtml(t('cod'))}</strong><div class="inline-note">${escapeHtml(t('codHint'))}</div></div><span class="check">✓</span></div>
-      <div class="order-summary"><p class="eyebrow">${escapeHtml(t('yourOrder'))}</p>${state.cart.map(x=>`<div class="summary-line"><span>${escapeHtml(x.name)} × ${x.qty}</span><strong>${money(x.price*x.qty)}</strong></div>`).join('')}<div class="summary-line"><span>${escapeHtml(t('subtotal'))}</span><strong>${money(cartSubtotal())}</strong></div><div class="summary-line"><span>${escapeHtml(t('delivery'))} <small id="deliveryZoneName">${calc.zone?escapeHtml(localizedZoneName(calc.zone)):''}</small></span><strong id="deliveryCharge">${calc.valid?(calc.charge?money(calc.charge):t('deliveryFree')):'—'}</strong></div><div class="summary-line total-line"><span>${escapeHtml(t('total'))}</span><strong id="checkoutTotal">${calc.valid?money(calc.total):money(cartSubtotal())}</strong></div></div>
+      <div class="order-summary"><p class="eyebrow">${escapeHtml(t('yourOrder'))}</p>${state.cart.map(x=>`<div class="summary-line"><span>${escapeHtml(x.name)} × ${x.qty}</span><strong>${money(x.price*x.qty)}</strong></div>`).join('')}<div class="summary-line"><span>${escapeHtml(t('subtotal'))}</span><strong>${money(cartSubtotal())}</strong></div><div data-ny-slot></div><div class="summary-line"><span>${escapeHtml(t('delivery'))} <small id="deliveryZoneName">${calc.zone?escapeHtml(localizedZoneName(calc.zone)):''}</small></span><strong id="deliveryCharge">${calc.valid?(calc.charge?money(calc.charge):t('deliveryFree')):'—'}</strong></div><div class="summary-line total-line"><span>${escapeHtml(t('total'))}</span><strong id="checkoutTotal">${calc.valid?money(calc.total):money(cartSubtotal())}</strong></div></div>
       <button type="button" class="primary-btn wide place-btn" data-place-order ${(!orderingOpen()||!calc.valid)?'disabled':''}>${!orderingOpen()?escapeHtml(t('closed')):escapeHtml(t('placeOrder'))} <span>✓</span></button><p class="form-footnote">${!orderingOpen()?escapeHtml(t('orderingUnavailable')):''}</p>
-    </div><div class="checkout-side"><div class="side-card"><p class="eyebrow">${escapeHtml(t('yourOrder'))}</p><div class="mini-total">${money(cartSubtotal())}</div><span>${state.cart.length} ${escapeHtml(t('cart'))}</span></div><div class="side-card"><p class="eyebrow">${escapeHtml(t('deliveryRules'))}</p>${state.catalog.deliveryZones.map(z=>`<div class="rule"><span>${escapeHtml(localizedZoneName(z))}</span><strong>${z.deliveryCharge===0?'FREE':money(z.deliveryCharge)}</strong><small>${z.minOrder?`MOV ₹${z.minOrder} • `:''}${z.freeAbove?`Free ≥ ₹${z.freeAbove}`:''} • ${z.estimatedMinutes||30} min</small></div>`).join('')}</div></div></div>
+    </div><div class="checkout-side"><div class="side-card"><p class="eyebrow">${escapeHtml(t('yourOrder'))}</p><div class="mini-total" data-ny-side>${money(nyNet())}</div><span>${state.cart.length} ${escapeHtml(t('cart'))}</span></div><div class="side-card"><p class="eyebrow">${escapeHtml(t('deliveryRules'))}</p>${state.catalog.deliveryZones.map(z=>`<div class="rule"><span>${escapeHtml(localizedZoneName(z))}</span><strong>${z.deliveryCharge===0?'FREE':money(z.deliveryCharge)}</strong><small>${z.minOrder?`MOV ₹${z.minOrder} • `:''}${z.freeAbove?`Free ≥ ₹${z.freeAbove}`:''} • ${z.estimatedMinutes||30} min</small></div>`).join('')}</div></div></div>
   </section>`);
   updateDeliverySummary();
   restoreCheckoutDraft();
@@ -577,14 +799,15 @@ async function placeOrder(){
   const name=document.getElementById('customerName')?.value.trim();const phone=normalizePhone(document.getElementById('customerPhone')?.value||'');const address=document.getElementById('customerAddress')?.value.trim();const landmark=document.getElementById('customerLandmark')?.value.trim();const restaurantNote=document.getElementById('restaurantNote')?.value.trim()||'';const deliveryZone=document.getElementById('deliveryZone')?.value||state.selectedZone;const calc=calculateClientDelivery(deliveryZone);
   if(!orderingOpen()){alert(state.catalog?.ordering?.reason||t('orderingUnavailable'));renderView(true);return;}if(!name||name.length<2){alert(t('enterName'));return;}if(phone.length<10){alert(t('enterMobile'));return;}if(!address||address.length<5){alert(t('enterAddress'));return;}if(!calc.valid){alert(calc.error);return;}
   state.phone=phone;state.selectedZone=deliveryZone;
-  const payload={name,address,landmark,phone,language:state.language,paymentMethod:'COD',deliveryZone,location:state.location,items:state.cart.map(x=>({id:x.id,qty:x.qty,price:x.price,extraCheese:x.extraCheese,variantKey:x.variantKey||null,isCombo:x.isCombo,packType:x.packType,comboOfDay:Boolean(x.comboOfDay),optionIds:x.optionIds||[],customizationRevision:x.customizationRevision||null})),restaurantNote,...offerPayloadV124(),...rewardPayload126(),accountExpected:Boolean(profileV125||localStorage.getItem('tpp_account_seen_v125')==='1')};
+  if(nyReview){nyReview=false;updateDeliverySummary();alert('Offer changed. Review your total and tap again.');return;}
+   const payload={nyId:nyChosen()?.id||'',nyTotal:calc.total,name,address,landmark,phone,language:state.language,paymentMethod:'COD',deliveryZone,location:state.location,items:state.cart.map(x=>({id:x.id,qty:x.qty,price:x.price,extraCheese:x.extraCheese,variantKey:x.variantKey||null,isCombo:x.isCombo,packType:x.packType,comboOfDay:Boolean(x.comboOfDay),optionIds:x.optionIds||[],customizationRevision:x.customizationRevision||null})),restaurantNote,...offerPayloadV124(),...rewardPayload126(),accountExpected:Boolean(profileV125||localStorage.getItem('tpp_account_seen_v125')==='1')};
   const btn=document.querySelector('[data-place-order]');if(btn){btn.disabled=true;btn.innerHTML=`${escapeHtml(t('placing'))}`;}
   try{
     const r=await fetch('/api/order/place',{method:'POST',headers:{'Content-Type':'application/json','X-TPP-Checkout-Key':v10CheckoutKey(payload)},body:JSON.stringify(payload),cache:'no-store'});
     const data=await r.json();
     if(!r.ok||!data.success)throw new Error(data.error||'Order failed');
     const etaMinutes=Number(data.estimatedMinutes||calc.zone?.estimatedMinutes||30);
-    state.lastOrder=data.order||{order_id:data.orderId,total:data.total,subtotal:data.subtotal,delivery_charge:data.deliveryCharge,delivery_zone:data.deliveryZone,user_name:name,address,landmark,location:state.location,items:payload.items,payment_method:'COD',status:'received',created_at:new Date().toISOString(),estimated_minutes:etaMinutes,user_id:`${phone}@web`,language:state.language};
+    nyPick='';state.lastOrder=data.order||{order_id:data.orderId,total:data.total,subtotal:data.subtotal,delivery_charge:data.deliveryCharge,delivery_zone:data.deliveryZone,user_name:name,address,landmark,location:state.location,items:payload.items,payment_method:'COD',status:'received',created_at:new Date().toISOString(),estimated_minutes:etaMinutes,user_id:`${phone}@web`,language:state.language};
     state.lastOrder.order_id=data.orderId;state.lastOrder.phone=phone;state.lastOrder.estimated_minutes=etaMinutes;
     saveJson('tpp_last_order',state.lastOrder);
     sessionStorage.removeItem('tpp_checkout_draft');
@@ -598,7 +821,7 @@ async function placeOrder(){
   catch(err){alert(err.message||'Could not place the order.');const b=document.querySelector('[data-place-order]');if(b){b.disabled=false;b.innerHTML=`${escapeHtml(t('placeOrder'))} <span>✓</span>`;}}
 }
 
-function updateDeliverySummary(){const zone=document.getElementById('deliveryZone');if(!zone||!state.catalog)return;state.selectedZone=zone.value;const calc=calculateClientDelivery(state.selectedZone);const hint=document.getElementById('deliveryHint');if(hint){if(!calc.valid)hint.innerHTML=`⚠️ ${escapeHtml(calc.error)}`;else if(calc.free)hint.innerHTML=`✅ ${escapeHtml(t('deliveryFree'))}`;else hint.innerHTML=`🚚 ${money(calc.charge)} delivery • ${escapeHtml(t('freeAbove'))} ${money(calc.zone.freeAbove)} · <strong>Add ${money(calc.amountToFree)}</strong> more to get free delivery`;}const dc=document.getElementById('deliveryCharge');if(dc)dc.textContent=calc.valid?(calc.charge?money(calc.charge):t('deliveryFree')):'—';const tn=document.getElementById('checkoutTotal');if(tn)tn.textContent=money(calc.valid?calc.total:cartSubtotal());const zn=document.getElementById('deliveryZoneName');if(zn)zn.textContent=calc.zone?localizedZoneName(calc.zone):'';const btn=document.querySelector('[data-place-order]');if(btn)btn.disabled=!calc.valid||!orderingOpen();}
+function updateDeliverySummary(){nyRefresh();const zone=document.getElementById('deliveryZone');if(!zone||!state.catalog)return;state.selectedZone=zone.value;const calc=calculateClientDelivery(state.selectedZone);const hint=document.getElementById('deliveryHint');if(hint){if(!calc.valid)hint.innerHTML=`⚠️ ${escapeHtml(calc.error)}`;else if(calc.free)hint.innerHTML=`✅ ${escapeHtml(t('deliveryFree'))}`;else hint.innerHTML=`🚚 ${money(calc.charge)} delivery • ${escapeHtml(t('freeAbove'))} ${money(calc.zone.freeAbove)} · <strong>Add ${money(calc.amountToFree)}</strong> more to get free delivery`;}const dc=document.getElementById('deliveryCharge');if(dc)dc.textContent=calc.valid?(calc.charge?money(calc.charge):t('deliveryFree')):'—';const tn=document.getElementById('checkoutTotal');if(tn)tn.textContent=money(calc.valid?calc.total:cartSubtotal());const zn=document.getElementById('deliveryZoneName');if(zn)zn.textContent=calc.zone?localizedZoneName(calc.zone):'';const btn=document.querySelector('[data-place-order]');if(btn)btn.disabled=!calc.valid||!orderingOpen();}
 function getVoiceConfirmationConfig(order){
   const lang=I18N[order?.language]?order.language:(I18N[state.language]?state.language:'en');
   const zoneId=String(order?.delivery_zone_id||'').toLowerCase().trim();
@@ -714,7 +937,7 @@ async function loadOrderHistory(){
   try{const r=await fetch(`/api/order/history?phone=${encodeURIComponent(phone)}`,{cache:'no-store'});const d=await r.json();if(!r.ok||!d.success)return [];return Array.isArray(d.orders)?d.orders:[];}catch{return [];}
 }
 function orderHistoryCard(o){return `<article class="history-card"><div><span>${escapeHtml(o.order_id)}</span><strong>${money(o.total)}</strong></div><p>${escapeHtml(new Date(o.created_at).toLocaleDateString('en-IN'))} • ${escapeHtml(statusLabel(o.status))}</p><button class="primary-btn wide" data-reorder="${o.order_id}">${escapeHtml(t('reorder'))}</button></article>`;}
-async function reorder(orderId){const o=historyCache.find(x=>x.order_id===orderId);if(!o)return;state.cart=[];for(const x of o.items||[]){if(x.isCombo)addPack(x.id,Number(x.qty)||1);else addItem(x.id,Boolean(x.extraCheese),Number(x.qty)||1,x.variantKey||null);}saveCart();openCart();}
+async function reorder(orderId){const o=historyCache.find(x=>x.order_id===orderId);if(!o)return;state.cart=[];for(const x of o.items||[]){if(x.nyGift || (x.id==='S1' && x.price===0 && /small pouch/i.test(x.name||'')))continue;if(x.isCombo)addPack(x.id,Number(x.qty)||1);else addItem(x.id,Boolean(x.extraCheese),Number(x.qty)||1,x.variantKey||null);}saveCart();openCart();}
 function favoritesSection(){const items=getAllProducts().filter(x=>state.favorites.has(x.id)&&isVegVisible(x)).slice(0,4);return items.length?`<section class="mini-section"><div class="section-head"><div><p class="eyebrow">♥</p><h2>${escapeHtml(t('favorites'))}</h2></div></div><div class="product-grid compact">${items.map(productCard).join('')}</div></section>`:'';}
 function recentViewedSection(){const items=recentItemIds().map(itemById).filter(Boolean).slice(0,4);return items.length?`<section class="mini-section"><div class="section-head"><div><p class="eyebrow">↶</p><h2>${escapeHtml(t('recentlyViewed'))}</h2></div></div><div class="product-grid compact">${items.map(productCard).join('')}</div></section>`:'';}
 function toggleFavorite(id){if(state.favorites.has(id))state.favorites.delete(id);else state.favorites.add(id);saveFavorites();if(state.view==='menu')menu();else if(state.view==='bestsellers')bestsellers();else home();}
@@ -867,7 +1090,7 @@ setupCustomerPWA();
 
 async function init(){
   try{ensureUxStyles();applyTheme();
-    const r=await fetch('/api/order/catalog',{cache:'no-store'});const data=await r.json();if(!data.success)throw new Error('Catalog unavailable');state.catalog=data.catalog;updateCartBadge();updateLanguageHeader();updateVegHeader();updateNonVegHeader();
+    const r=await fetch('/api/order/catalog',{cache:'no-store'});const data=await r.json();if(!data.success)throw new Error('Catalog unavailable');nyUpdate(data.catalog);updateCartBadge();updateLanguageHeader();updateVegHeader();updateNonVegHeader();
     if(state.orderParam&&state.phone){try{const r0=await fetch(`/api/order/status/${encodeURIComponent(state.orderParam)}?phone=${encodeURIComponent(state.phone)}`,{cache:'no-store'});const d0=await r0.json();if(d0.success){state.lastOrder=d0.order;saveJson('tpp_last_order',state.lastOrder);state.view='tracking';trackingPage();}}catch{}}
     if(state.lastOrder?.order_id&&state.phone&&state.view!=='tracking'){try{const r2=await fetch(`/api/order/status/${encodeURIComponent(state.lastOrder.order_id)}?phone=${encodeURIComponent(state.phone)}`,{cache:'no-store'});const d=await r2.json();if(d.success)state.lastOrder=d.order;}catch{}}
     if(state.view!=='tracking'){
@@ -877,7 +1100,7 @@ async function init(){
     }
   }catch(err){render(`<div class="empty-state"><h2>Unable to load the menu</h2><p>${escapeHtml(err.message)}</p><button class="primary-btn" data-reload>${escapeHtml(t('retry'))}</button></div>`);}
 }
-setInterval(async()=>{try{if(!state.catalog||state.view==='language'||state.view==='tracking')return;const r=await fetch('/api/order/catalog',{cache:'no-store'});const d=await r.json();if(!d.success)return;const was=orderingOpen();const now=d.catalog?.ordering?.open!==false;state.catalog=d.catalog;if(was!==now)renderView(true);else{updateCartBadge();if(state.view==='checkout')updateDeliverySummary();}}catch{}},15000);
+setInterval(async()=>{try{if(!state.catalog||state.view==='language'||state.view==='tracking')return;const r=await fetch('/api/order/catalog',{cache:'no-store'});const d=await r.json();if(!d.success)return;const was=orderingOpen();const now=d.catalog?.ordering?.open!==false;const changed=nyUpdate(d.catalog);if(changed){if(state.view==='checkout')captureCheckoutDraft();refreshOpenCart();}if(was!==now||changed)renderView(true);else{updateCartBadge();if(state.view==='checkout')updateDeliverySummary();}}catch{}},15000);
 document.addEventListener('click',e=>{const more=document.getElementById('premiumMore');if(more?.open&&(!more.contains(e.target)||e.target.closest?.('#languageHeaderBtn,#themeToggleBtn,[data-install-app]')))more.open=false;});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const more=document.getElementById('premiumMore');if(more)more.open=false;}});
 /* TPP_ADDRESS_V3 — local address book; no server lookup or new API. */
@@ -1090,7 +1313,7 @@ const smartOldPairings=cartRecommendations;
 function smartSuggestions(){const cfg=state.catalog?.smartCart||{mode:'auto',featuredIds:[],limit:4,maxPrice:0};if(cfg.mode==='off'||!state.cart.length||!orderingOpen())return[];const used=new Set(state.cart.map(x=>x.id)),allowed=filterVegItems(getAllProducts()).filter(i=>isAvailable(i)&&!used.has(i.id)&&!i.customization&&!i.variants?.length&&Number.isFinite(Number(i.price))&&Number(i.price)>0);const list=cfg.featuredIds.map(id=>allowed.find(i=>i.id===id)).filter(Boolean);if(cfg.mode==='auto'){for(const i of smartOldPairings()||[]){const match=allowed.find(x=>x.id===i.id);if(match)list.push(match);}const calc=calculateClientDelivery();const need=Number(calc.amountToFree)||0;const rest=allowed.slice().sort((a,b)=>{if(need>0){const ar=Number(a.price)>=need?0:1,br=Number(b.price)>=need?0:1;return ar-br||Math.abs(Number(a.price)-need)-Math.abs(Number(b.price)-need);}return Number(a.price)-Number(b.price);});list.push(...rest);}const max=Number(smartBudget);const seen=new Set();return list.filter(i=>{if(seen.has(i.id))return false;seen.add(i.id);const price=Number(i.price);return (!cfg.maxPrice||price<=cfg.maxPrice)&&(!smartBudget||price<=max);}).slice(0,cfg.limit);}
 // Old drawer builds its recommendations separately; replace just that section after it renders.
 function smartDeliveryMarkup(){const sub=cartSubtotal(),calc=calculateClientDelivery(),z=calc.zone;let msg=smt(4),ratio=0,showBar=false,good=false;if(z){const min=Math.max(0,Number(z.minOrder)||0),free=Math.max(0,Number(z.freeAbove)||0);if(sub<min){msg=smt(3,min-sub);ratio=min?sub/min:0;showBar=true;}else if(Number(calc.charge)===0&&calc.valid){msg=smt(2);ratio=1;good=true;showBar=true;}else if(free>sub&&Number(z.deliveryCharge)>0){msg=smt(1,free-sub);ratio=free?sub/free:0;showBar=true;}else{msg=smt(19);}}
- return `<section class="smart-delivery" aria-live="polite"><div class="smart-title"><strong>${sme(smt(0))}</strong>${z?`<small>${sme(localizedZoneName(z))}</small>`:''}</div><p class="${good?'smart-good':''}">${sme(msg)}</p>${showBar?`<div class="smart-meter" role="progressbar" aria-label="${sme(msg)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(Math.max(0,Math.min(1,ratio))*100)}"><i style="width:${Math.max(0,Math.min(1,ratio))*100}%"></i></div>`:''}<div class="smart-bill"><span>${sme(smt(5))}</span><b>${money(sub)}</b><span>${sme(smt(6))}</span><b>${calc.valid?money(calc.charge):'—'}</b><strong>${sme(smt(7))}</strong><strong>${calc.valid?money(calc.total):'—'}</strong></div></section>`;}
+ return `<section class="smart-delivery" aria-live="polite"><div class="smart-title"><strong>${sme(smt(0))}</strong>${z?`<small>${sme(localizedZoneName(z))}</small>`:''}</div><p class="${good?'smart-good':''}">${sme(msg)}</p>${showBar?`<div class="smart-meter" role="progressbar" aria-label="${sme(msg)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(Math.max(0,Math.min(1,ratio))*100)}"><i style="width:${Math.max(0,Math.min(1,ratio))*100}%"></i></div>`:''}<div class="smart-bill"><span>${sme(smt(5))}</span><b>${money(sub)}</b>${nyChosen()?.off ? `<span class="ny-saving">New Year savings</span><b class="ny-saving">−${money(nyChosen().off)}</b>` : ""}<span>${sme(smt(6))}</span><b>${calc.valid?money(calc.charge):'—'}</b><strong>${sme(smt(7))}</strong><strong>${calc.valid?money(calc.total):'—'}</strong></div></section>`;}
 function smartRenderSuggestions(root){const area=root.querySelector('.smart-pairings');if(!area)return;const a=smartSuggestions();area.innerHTML=a.length?a.map(i=>`<article class="smart-suggestion"><img loading="lazy" src="${sme(img(i.image))}" alt=""><div><b>${sme(localizedName(i.id,i.name))}</b><small>${money(i.price)}</small></div><button type="button" class="primary-btn" data-add="${sme(i.id)}" aria-label="${sme(smt(18)+' '+localizedName(i.id,i.name))}">+</button></article>`).join(''):`<p class="smart-muted">${sme(smt(10))}</p>`;}
 function smartUndoMarkup(){if(!smartUndo||JSON.stringify(state.cart)!==smartUndo.after)return '';return `<div class="smart-undo" role="status"><span>${sme(smt(smartUndo.clear?13:12))}</span><button type="button" data-smart-undo>${sme(smt(14))}</button></div>`;}
 const smartDrawerBase=renderCartDrawer;renderCartDrawer=function(){smartDrawerBase();const root=document.getElementById('cartItems');if(!root||!state.catalog)return;root.querySelector('.recommendations')?.remove();const top=document.createElement('div');top.className='smart-cart-top';top.innerHTML=smartUndoMarkup()+(smartRestored&&state.cart.length?`<p class="smart-recovered">${sme(smt(11))}</p>`:'')+(state.cart.length?smartDeliveryMarkup():'');root.prepend(top);const cfg=state.catalog.smartCart;if(state.cart.length&&orderingOpen()&&cfg?.mode!=='off'){const panel=document.createElement('section');panel.className='smart-additions';panel.innerHTML=`<h3>${sme(smt(8))}</h3><label class="smart-budget">${sme(smt(9))}<input type="number" min="0" max="10000" step="1" inputmode="numeric" placeholder="${sme(smt(17))}" value="${sme(smartBudget)}" data-smart-budget></label><div class="smart-pairings"></div>`;root.append(panel);smartRenderSuggestions(panel);panel.querySelector('[data-smart-budget]').addEventListener('input',e=>{smartBudget=e.target.value;smartRenderSuggestions(panel);});}};
@@ -1108,9 +1331,9 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-v4-remove]
 let offerCodeV124='',offerQuoteV124=null,offerDraftV124='';
 const offerInputsV124=()=>({phone:normalizePhone(document.getElementById('customerPhone')?.value||''),deliveryZone:document.getElementById('deliveryZone')?.value||state.selectedZone,items:state.cart.map(x=>({id:x.id,qty:x.qty,price:x.price,extraCheese:x.extraCheese,variantKey:x.variantKey||null,isCombo:x.isCombo,packType:x.packType,comboOfDay:Boolean(x.comboOfDay),optionIds:x.optionIds||[],customizationRevision:x.customizationRevision||null}))});
 function offerSigV124(){return JSON.stringify(offerInputsV124());}
-function offerPayloadV124(){const field=document.getElementById('offerInputV124');if(field&&field.value.trim()&&!offerQuoteV124)throw Error('Apply your coupon or remove it before placing the order.');if(!offerQuoteV124)return {};if(offerQuoteV124.sig!==offerSigV124())throw Error('Cart changed. Apply the coupon again.');return {couponCode:offerCodeV124,expectedTotal:offerQuoteV124.total};}
-function offerRefreshV124(){const panel=document.getElementById('offerPanelV124');if(!panel)return;if(offerQuoteV124&&offerQuoteV124.sig!==offerSigV124()){offerQuoteV124=null;offerCodeV124='';panel.querySelector('[data-offer-result]').textContent='Cart or delivery details changed. Apply again.';}if(offerQuoteV124){const q=offerQuoteV124;const total=document.getElementById('checkoutTotal');if(total)total.textContent=money(q.total);const charge=document.getElementById('deliveryCharge');if(charge)charge.textContent=money(q.deliveryCharge);panel.querySelector('[data-offer-result]').textContent=q.coupon.label+' · You save '+money(q.coupon.discount+q.coupon.deliveryDiscount)+' · COD total '+money(q.total);}}
-function offerMountV124(){const bill=app.querySelector('.v4-bill');if(!bill||!state.cart.length||document.getElementById('offerPanelV124'))return;const panel=document.createElement('section');panel.id='offerPanelV124';panel.className='offer-panel-v124';panel.innerHTML='<h3>Offers & coupons</h3><label for="offerInputV124">Coupon code</label><div class="offer-input-v124"><input id="offerInputV124" maxlength="24" autocomplete="off" placeholder="Enter code"><button type="button" class="primary-btn" data-offer-apply>Apply</button><button type="button" class="back-btn" data-offer-remove>Remove</button></div><p data-offer-result role="status" aria-live="polite"></p>';const summary=bill.querySelector('.order-summary');if(summary)summary.before(panel);else bill.prepend(panel);const input=panel.querySelector('input'),result=panel.querySelector('[data-offer-result]');input.value=offerDraftV124;input.oninput=()=>{offerDraftV124=input.value;offerQuoteV124=null;offerCodeV124='';result.textContent='';updateDeliverySummary();};panel.querySelector('[data-offer-remove]').onclick=()=>{offerDraftV124='';input.value='';offerQuoteV124=null;offerCodeV124='';result.textContent='Coupon removed.';updateDeliverySummary();};panel.querySelector('[data-offer-apply]').onclick=async function(){const code=input.value.trim().toUpperCase(),sig=offerSigV124();if(!code){result.textContent='Enter a coupon code.';return;}this.disabled=true;offerQuoteV124=null;offerCodeV124='';updateDeliverySummary();try{const r=await fetch('/api/order/quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...offerInputsV124(),couponCode:code}),cache:'no-store'});const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||'Coupon unavailable');if(!panel.isConnected||sig!==offerSigV124()||input.value.trim().toUpperCase()!==code)return;offerCodeV124=code;offerDraftV124=code;offerQuoteV124={...d,sig};offerRefreshV124();}catch(e){result.textContent=e.message;}finally{this.disabled=false;}};offerRefreshV124();}
+function offerPayloadV124(){if(nyConfig())return {};const field=document.getElementById('offerInputV124');if(field&&field.value.trim()&&!offerQuoteV124)throw Error('Apply your coupon or remove it before placing the order.');if(!offerQuoteV124)return {};if(offerQuoteV124.sig!==offerSigV124())throw Error('Cart changed. Apply the coupon again.');return {couponCode:offerCodeV124,expectedTotal:offerQuoteV124.total};}
+function offerRefreshV124(){if(nyConfig())return;const panel=document.getElementById('offerPanelV124');if(!panel)return;if(offerQuoteV124&&offerQuoteV124.sig!==offerSigV124()){offerQuoteV124=null;offerCodeV124='';panel.querySelector('[data-offer-result]').textContent='Cart or delivery details changed. Apply again.';}if(offerQuoteV124){const q=offerQuoteV124;const total=document.getElementById('checkoutTotal');if(total)total.textContent=money(q.total);const charge=document.getElementById('deliveryCharge');if(charge)charge.textContent=money(q.deliveryCharge);panel.querySelector('[data-offer-result]').textContent=q.coupon.label+' · You save '+money(q.coupon.discount+q.coupon.deliveryDiscount)+' · COD total '+money(q.total);}}
+function offerMountV124(){if(nyConfig())return;const bill=app.querySelector('.v4-bill');if(!bill||!state.cart.length||document.getElementById('offerPanelV124'))return;const panel=document.createElement('section');panel.id='offerPanelV124';panel.className='offer-panel-v124';panel.innerHTML='<h3>Offers & coupons</h3><label for="offerInputV124">Coupon code</label><div class="offer-input-v124"><input id="offerInputV124" maxlength="24" autocomplete="off" placeholder="Enter code"><button type="button" class="primary-btn" data-offer-apply>Apply</button><button type="button" class="back-btn" data-offer-remove>Remove</button></div><p data-offer-result role="status" aria-live="polite"></p>';const summary=bill.querySelector('.order-summary');if(summary)summary.before(panel);else bill.prepend(panel);const input=panel.querySelector('input'),result=panel.querySelector('[data-offer-result]');input.value=offerDraftV124;input.oninput=()=>{offerDraftV124=input.value;offerQuoteV124=null;offerCodeV124='';result.textContent='';updateDeliverySummary();};panel.querySelector('[data-offer-remove]').onclick=()=>{offerDraftV124='';input.value='';offerQuoteV124=null;offerCodeV124='';result.textContent='Coupon removed.';updateDeliverySummary();};panel.querySelector('[data-offer-apply]').onclick=async function(){const code=input.value.trim().toUpperCase(),sig=offerSigV124();if(!code){result.textContent='Enter a coupon code.';return;}this.disabled=true;offerQuoteV124=null;offerCodeV124='';updateDeliverySummary();try{const r=await fetch('/api/order/quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...offerInputsV124(),couponCode:code}),cache:'no-store'});const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||'Coupon unavailable');if(!panel.isConnected||sig!==offerSigV124()||input.value.trim().toUpperCase()!==code)return;offerCodeV124=code;offerDraftV124=code;offerQuoteV124={...d,sig};offerRefreshV124();}catch(e){result.textContent=e.message;}finally{this.disabled=false;}};offerRefreshV124();}
 const offerCheckoutBaseV124=checkout;checkout=function(){offerCheckoutBaseV124();offerMountV124();};const offerDeliveryBaseV124=updateDeliverySummary;updateDeliverySummary=function(){const r=offerDeliveryBaseV124();offerRefreshV124();return r;};
 document.addEventListener('input',e=>{if(e.target.id==='customerPhone')updateDeliverySummary();});
 const offerPlaceBaseV124=placeOrder;placeOrder=async function(){try{offerPayloadV124();}catch(e){alert(e.message);return;}return offerPlaceBaseV124();};
@@ -1138,9 +1361,9 @@ accountBootV125();
 let rewardQuote126=null;
 async function rewardsWallet126(){const d=accountShellV125('Planet Rewards','<p>Loading rewards…</p>');try{const w=await accountApiV125('/rewards');if(!d.isConnected)return;accountShellV125('Planet Rewards',`<div class="planet-card126"><p>PLANET REWARDS · ${ae125(w.tier)}</p><h2>${w.balance} points</h2><p>${w.settings.enabled?'Available balance':'Program paused'}</p></div><p>Lifetime eligible earned points: ${w.lifetime}</p><h3>Points activity</h3>${w.events.length?w.events.map(x=>`<div class="account-order-v125"><span>${ae125(x.label)}<br><small>${ae125(new Date(x.at).toLocaleDateString())}</small></span><b>${x.points>0?'+':''}${x.points}</b></div>`).join(''):'<p>No points activity yet.</p>'}<button type="button" class="back-btn" data-reward-back>Back to profile</button>`);d.querySelector('[data-reward-back]').onclick=accountProfileV125;}catch(e){accountStatusV125(e.message);}}
 const rewardProfileBase126=accountProfileV125;accountProfileV125=function(){rewardProfileBase126();const d=document.getElementById('accountDialogV125');const b=document.createElement('button');b.type='button';b.className='primary-btn wide';b.textContent='Planet Rewards';b.onclick=rewardsWallet126;d.querySelector('.account-body-v125').appendChild(b);};
-function rewardPayload126(){const p=document.getElementById('rewardPoints126');if(p&&Number(p.value)>0&&!rewardQuote126)throw Error('Apply your points or remove them before ordering.');if(!rewardQuote126)return {};if(rewardQuote126.sig!==offerSigV124()||document.getElementById('offerInputV124')?.value.trim())throw Error('Cart or coupon changed. Apply rewards again.');return {rewardPoints:rewardQuote126.points,expectedTotal:rewardQuote126.total,rewardItem:rewardQuote126.rewardItem||""};}
-function rewardRefresh126(){const p=document.getElementById('rewardPanel126');if(!p)return;if(rewardQuote126&&(rewardQuote126.sig!==offerSigV124()||document.getElementById('offerInputV124')?.value.trim())){rewardQuote126=null;p.querySelector('[data-reward-result]').textContent='Cart or coupon changed. Apply points again.';}if(rewardQuote126){const total=document.getElementById('checkoutTotal');if(total)total.textContent=money(rewardQuote126.total);p.querySelector('[data-reward-result]').textContent='Points discount: '+money(rewardQuote126.rewards.discount)+' · COD total '+money(rewardQuote126.total);}}
-async function rewardMount126(){rewardQuote126=null;const bill=document.getElementById('offerPanelV124');if(!bill||!profileV125)return;try{const w=await accountApiV125('/rewards');const loyalty=await accountApiV125('/loyalty-v1213').catch(()=>({items:[]}));if(!bill.isConnected||!w.settings.enabled||document.getElementById('rewardPanel126'))return;const p=document.createElement('section');p.id='rewardPanel126';p.className='offer-panel-v124';p.innerHTML=`<h3>Planet Rewards · ${w.balance} points</h3><p>${w.settings.redeemPoints} points = ${money(w.settings.redeemValue)} off · Maximum ${money(w.settings.maxDiscount)} per order. Cannot combine with coupons.</p><label for="rewardItem1213">Reward type</label><select id="rewardItem1213"><option value="">Standard points discount</option>${loyalty.items.map(x=>`<option value="${ae125(x.id)}">${ae125((state.catalog?.categories||[]).flatMap(c=>c.items||[]).find(i=>i.id===x.id)?.name||x.id)} · ${x.points} points</option>`).join('')}</select><label for="rewardPoints126">Points to use</label><div class="offer-input-v124"><input id="rewardPoints126" type="number" min="0" step="${w.settings.redeemPoints}" value="0"><button type="button" class="primary-btn" data-reward-apply>Apply</button><button type="button" class="back-btn" data-reward-remove>Remove</button></div><p role="status" data-reward-result></p>`;bill.after(p);const input=p.querySelector('input'),result=p.querySelector('[data-reward-result]'),rewardSelect=p.querySelector('#rewardItem1213');rewardSelect.onchange=()=>{const item=loyalty.items.find(x=>x.id===rewardSelect.value);input.value=item?String(item.points):'0';input.readOnly=Boolean(item);rewardQuote126=null;result.textContent='Apply reward to confirm savings.';updateDeliverySummary();};input.oninput=()=>{rewardQuote126=null;result.textContent='';updateDeliverySummary();};p.querySelector('[data-reward-remove]').onclick=()=>{input.value='0';input.readOnly=false;rewardSelect.value='';rewardQuote126=null;updateDeliverySummary();result.textContent='Points removed.';};p.querySelector('[data-reward-apply]').onclick=async function(){const points=Number(input.value),sig=offerSigV124(),rewardItem=rewardSelect.value;if(!Number.isSafeInteger(points)||points<=0||document.getElementById('offerInputV124')?.value.trim()){result.textContent='Enter points and remove any coupon first.';return;}this.disabled=true;rewardQuote126=null;try{const r=await fetch('/api/order/quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...offerInputsV124(),rewardPoints:points,rewardItem}),cache:'no-store'});const d=await r.json();if(!r.ok||!d.success||!d.rewards)throw Error(d.error||'Rewards unavailable');if(!p.isConnected||sig!==offerSigV124()||Number(input.value)!==points||rewardSelect.value!==rewardItem||document.getElementById('offerInputV124')?.value.trim())return;rewardQuote126={...d,points,sig,rewardItem};rewardRefresh126();}catch(e){result.textContent=e.message;}finally{this.disabled=false;}};}catch{}}
+function rewardPayload126(){if(nyConfig())return {};const p=document.getElementById('rewardPoints126');if(p&&Number(p.value)>0&&!rewardQuote126)throw Error('Apply your points or remove them before ordering.');if(!rewardQuote126)return {};if(rewardQuote126.sig!==offerSigV124()||document.getElementById('offerInputV124')?.value.trim())throw Error('Cart or coupon changed. Apply rewards again.');return {rewardPoints:rewardQuote126.points,expectedTotal:rewardQuote126.total,rewardItem:rewardQuote126.rewardItem||""};}
+function rewardRefresh126(){if(nyConfig())return;const p=document.getElementById('rewardPanel126');if(!p)return;if(rewardQuote126&&(rewardQuote126.sig!==offerSigV124()||document.getElementById('offerInputV124')?.value.trim())){rewardQuote126=null;p.querySelector('[data-reward-result]').textContent='Cart or coupon changed. Apply points again.';}if(rewardQuote126){const total=document.getElementById('checkoutTotal');if(total)total.textContent=money(rewardQuote126.total);p.querySelector('[data-reward-result]').textContent='Points discount: '+money(rewardQuote126.rewards.discount)+' · COD total '+money(rewardQuote126.total);}}
+async function rewardMount126(){if(nyConfig())return;rewardQuote126=null;const bill=document.getElementById('offerPanelV124');if(!bill||!profileV125)return;try{const w=await accountApiV125('/rewards');const loyalty=await accountApiV125('/loyalty-v1213').catch(()=>({items:[]}));if(!bill.isConnected||!w.settings.enabled||document.getElementById('rewardPanel126'))return;const p=document.createElement('section');p.id='rewardPanel126';p.className='offer-panel-v124';p.innerHTML=`<h3>Planet Rewards · ${w.balance} points</h3><p>${w.settings.redeemPoints} points = ${money(w.settings.redeemValue)} off · Maximum ${money(w.settings.maxDiscount)} per order. Cannot combine with coupons.</p><label for="rewardItem1213">Reward type</label><select id="rewardItem1213"><option value="">Standard points discount</option>${loyalty.items.map(x=>`<option value="${ae125(x.id)}">${ae125((state.catalog?.categories||[]).flatMap(c=>c.items||[]).find(i=>i.id===x.id)?.name||x.id)} · ${x.points} points</option>`).join('')}</select><label for="rewardPoints126">Points to use</label><div class="offer-input-v124"><input id="rewardPoints126" type="number" min="0" step="${w.settings.redeemPoints}" value="0"><button type="button" class="primary-btn" data-reward-apply>Apply</button><button type="button" class="back-btn" data-reward-remove>Remove</button></div><p role="status" data-reward-result></p>`;bill.after(p);const input=p.querySelector('input'),result=p.querySelector('[data-reward-result]'),rewardSelect=p.querySelector('#rewardItem1213');rewardSelect.onchange=()=>{const item=loyalty.items.find(x=>x.id===rewardSelect.value);input.value=item?String(item.points):'0';input.readOnly=Boolean(item);rewardQuote126=null;result.textContent='Apply reward to confirm savings.';updateDeliverySummary();};input.oninput=()=>{rewardQuote126=null;result.textContent='';updateDeliverySummary();};p.querySelector('[data-reward-remove]').onclick=()=>{input.value='0';input.readOnly=false;rewardSelect.value='';rewardQuote126=null;updateDeliverySummary();result.textContent='Points removed.';};p.querySelector('[data-reward-apply]').onclick=async function(){const points=Number(input.value),sig=offerSigV124(),rewardItem=rewardSelect.value;if(!Number.isSafeInteger(points)||points<=0||document.getElementById('offerInputV124')?.value.trim()){result.textContent='Enter points and remove any coupon first.';return;}this.disabled=true;rewardQuote126=null;try{const r=await fetch('/api/order/quote',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...offerInputsV124(),rewardPoints:points,rewardItem}),cache:'no-store'});const d=await r.json();if(!r.ok||!d.success||!d.rewards)throw Error(d.error||'Rewards unavailable');if(!p.isConnected||sig!==offerSigV124()||Number(input.value)!==points||rewardSelect.value!==rewardItem||document.getElementById('offerInputV124')?.value.trim())return;rewardQuote126={...d,points,sig,rewardItem};rewardRefresh126();}catch(e){result.textContent=e.message;}finally{this.disabled=false;}};}catch{}}
 const rewardCheckoutBase126=checkout;checkout=function(){const r=rewardCheckoutBase126();rewardMount126();return r;};const rewardDeliveryBase126=updateDeliverySummary;updateDeliverySummary=function(){const r=rewardDeliveryBase126();rewardRefresh126();return r;};const rewardPlaceBase126=placeOrder;placeOrder=async function(){try{rewardPayload126();}catch(e){alert(e.message);return;}return rewardPlaceBase126();};
 
 /* TPP_LIVE_TRACKING_V1210 */
