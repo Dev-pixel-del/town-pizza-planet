@@ -494,7 +494,13 @@ function updateThemeHeader(){if(themeToggleBtn){const light=state.theme==='light
 function toggleTheme(){state.theme=state.theme==='light'?'dark':'light';localStorage.setItem('tpp_theme_ny27',state.theme);applyTheme();}
 function applyLanguageDir(){document.documentElement.lang=state.language==='kn'?'kn':state.language==='hi'?'hi':state.language==='ur'?'ur':'en';document.documentElement.dir=state.language==='ur'?'rtl':'ltr';}
 function render(html,preserveScroll=false){const gate=(!orderingOpen()&&state.view!=='language'&&state.view!=='tracking')?closedOrderingBanner():'';const full=gate+nyBanner()+html;destroyLocationMap();if(preserveScroll)preserveRender(full);else{app.innerHTML=`<div class="view-enter">${full}</div>`;updateCartBadge();requestAnimationFrame(()=>window.scrollTo({top:0,behavior:'instant'}));} applyLanguageDir(); applyTheme(); updateLanguageHeader(); updateVegHeader(); updateNonVegHeader(); premiumNavSync();requestAnimationFrame(()=>{if(state.view==='checkout'&&state.pendingLocation)initLocationPicker();});}
-function setView(view,preserveScroll=false){state.view=view;renderView(preserveScroll);}
+function setView(view,preserveScroll=false){
+ if(state.view==='tracking'&&view!=='tracking'){
+   state.orderParam='';
+   try{const url=new URL(location.href);if(url.searchParams.has('order')){url.searchParams.delete('order');url.searchParams.delete('phone');history.replaceState(history.state,'',url.pathname+url.search+url.hash);}}catch{}
+ }
+ state.view=view;renderView(preserveScroll);
+}
 function openCart(){renderCartDrawer();cartDrawer.classList.add('open');scrim.classList.add('open');cartDrawer.setAttribute('aria-hidden','false');}
 function closeCart(){cartDrawer.classList.remove('open');scrim.classList.remove('open');cartDrawer.setAttribute('aria-hidden','true');}
 function getAllProducts(){return state.catalog?.categories?.flatMap(c=>c.items)||[];}
@@ -931,6 +937,15 @@ function initFeedbackControls(orderId){
 
 function startStatusPolling(orderId){clearInterval(state.statusTimer);if(!state.phone)return;const poll=async()=>{try{const r=await fetch(`/api/order/status/${encodeURIComponent(orderId)}?phone=${encodeURIComponent(state.phone)}`,{cache:'no-store'});const d=await r.json();if(d.success&&d.order){const previous=state.lastOrder||{};const oldConfirmed=previous.confirmation?.state==='acknowledged';const newConfirmed=d.order.confirmation?.state==='acknowledged';const oldStatus=previous.status;const oldDriver=previous.admin?.driver||'';state.lastOrder=d.order;saveJson('tpp_last_order',state.lastOrder);const newDriver=d.order?.admin?.driver||'';if(!oldConfirmed&&newConfirmed){notifyOrderConfirmed(d.order);}else if((oldStatus!==undefined&&oldStatus!==d.order.status)||(oldDriver!==newDriver)){if(state.view==='tracking')trackingPage();}if(d.order.status==='delivered'||d.order.status==='cancelled'){clearInterval(state.statusTimer);}}}catch{}};poll();const interval=state.lastOrder?.confirmation?.state==='acknowledged'?15000:2000;state.statusTimer=setInterval(poll,interval);}
 function statusLabel(status){return({received:t('receivedStatus'),preparing:t('preparing'),ready:t('ready'),out_for_delivery:t('outForDelivery'),delivered:t('delivered'),cancelled:t('cancelled')}[status]||status);}
+/* TPP_HOME_HISTORY_FIX_V6 */
+let historyCache=[];
+function recentOrdersSection(){
+ const list=Array.isArray(historyCache)?historyCache.filter(o=>o&&o.order_id):[];
+ const rows=list.slice().sort((a,b)=>(Date.parse(b.created_at)||0)-(Date.parse(a.created_at)||0)).slice(0,5);
+ if(!rows.length)return '';
+ return '<section class="mini-section tpp-recent-orders"><div class="section-head"><h2>'+escapeHtml(t('recentOrders'))+'</h2></div><div class="product-grid compact">'+rows.map(o=>'<article class="history-card"><div><span>'+escapeHtml(o.order_id)+'</span><strong>'+money(Number(o.total)||0)+'</strong></div><p>'+escapeHtml(statusLabel(o.status))+'</p><button type="button" class="primary-btn wide" data-reorder="'+escapeHtml(o.order_id)+'">'+escapeHtml(t('reorder'))+'</button></article>').join('')+'</div></section>';
+}
+
 async function loadOrderHistory(){
   const phone=normalizePhone(state.phone||'');
   if(!phone)return [];
