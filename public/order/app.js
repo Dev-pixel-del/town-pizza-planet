@@ -1,22 +1,28 @@
 ;
 'use strict';
 const NY27=(()=>{
+ // Format: previous menu price, promotional price, revised seasonal base (optional), fixed advertised percent (optional).
  const rates={
-  C1:[149,140],C2:[209,197],C3:[249,235],C4:[299,282],C5:[579,547],C6:[489,462],
-  C7:[249,235],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
-  familychoicemix:[849,809],mexicanmahacombo:[899,857],nonvegmaharaja:[949,905],vegmaharaja:[749,714]
+  C1:[149,140],C2:[209,170,189,10],C3:[249,204,227,10],C4:[299,246,274,10],C5:[579,547],C6:[489,413,459,10],
+  C7:[249,207,230,10],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
+  familychoicemix:[849,747,849,12],mexicanmahacombo:[899,791,899,12],nonvegmaharaja:[949,835,949,12],vegmaharaja:[749,659,749,12]
  };
  const open=(enabled,now=Date.now())=>enabled===true&&now>=Date.parse('2026-12-31T00:00:00+05:30')&&now<Date.parse('2027-01-02T00:00:00+05:30');
  function catalog(c,on){
    if(!on)return c;
    const packs={};
-   for(const p of [...c.combos,...c.familyPacks]){
-     const rule=rates[p.id]||rates[p.name.toLowerCase().replace(/[^a-z]/g,'')];
-     if(rule&&rule[0]===Number(p.price)&&p.available!==false&&!p.autoUnavailable)
-       packs[p.id]={price:rule[1],base:rule[0],name:p.name};
-   }
+   const revise=p=>{
+     const rule=rates[p.id]||rates[String(p.name||'').toLowerCase().replace(/[^a-z]/g,'')];
+     if(!rule||p.available===false||p.autoUnavailable)return p;
+     const [previous,price,base=previous,fixedPct]=rule;
+     if(![previous,base].includes(Number(p.price)))return p;
+     const percent=fixedPct??Math.floor((base-price)*1000/base)/10;
+     packs[p.id]={price,base,sourceBase:Number(p.price),percent,name:p.name};
+     return {...p,price:base};
+   };
+   const combos=c.combos.map(revise),familyPacks=c.familyPacks.map(revise);
    const fries=c.categories.flatMap(x=>x.items).find(x=>x.id==='S1'&&x.available!==false&&Number(x.price)>0);
-   return {...c,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
+   return {...c,combos,familyPacks,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
  }
  function choices(items,config){
    if(!config||!items.length||items.some(x=>x.comboOfDay))return [];
@@ -59,6 +65,7 @@ const NY27=(()=>{
  }
  return {open,catalog,choices,settle};
 })();
+
 
 let nyPick='',nyReview=false;
 const nyConfig=()=>state.catalog?.ny27;
@@ -158,13 +165,16 @@ function nyBanner(){
  const heading=kn?'ಹೊಸ ವರ್ಷದ ಆಫರ್':'New Year specials';
  const top=kn?'₹149 ವರೆಗೆ ರಿಯಾಯಿತಿ':'Save up to ₹149';
  const rule=kn?'ಆನ್‌ಲೈನ್ ಮಾತ್ರ · ಒಂದು ಆರ್ಡರ್‌ಗೆ ಒಂದೇ ಆಫರ್':'Online only · Choose one deal per order';
- if(state.view!=='home')return '<div class="nystrip">✦ 2027 &nbsp; '+top+' · '+rule+'</div>';
+ const maxPct=Math.max(0,...Object.values(conf.packs||{}).map(p=>Number(p.percent)||0));
+ const packHeadline=maxPct?(kn?'ಕಾಂಬೋ ಮತ್ತು ಫ್ಯಾಮಿಲಿ ಪ್ಯಾಕ್‌ಗಳಿಗೆ '+maxPct+'% ವರೆಗೆ ರಿಯಾಯಿತಿ':'Up to '+maxPct+'% OFF on combos & family packs'):'';
+
+ if(state.view!=='home')return '<div class="nystrip">✦ 2027 &nbsp; '+top+(packHeadline?' · '+escapeHtml(packHeadline):'')+' · '+rule+'</div>';
  const star=state.catalog.combos.find(p=>p.id==='C5'&&conf.packs[p.id]);
  return `<section class="nyhero">
  <canvas class="nyfireworks" aria-hidden="true"></canvas><div class="nyburst"></div>
  ${star?'<img class="nyfood" alt="" src="'+escapeHtml(packImg(star.image,'combo'))+'">':''}
  <div class="nyintro"><small>31 DEC · 1 JAN &nbsp; / &nbsp; 2027</small>
- <div>${heading}</div><span class="nyyear" aria-label="Happy New Year 2027">2027</span><strong>${top}</strong></div>
+ <div>${heading}</div><span class="nyyear" aria-label="Happy New Year 2027">2027</span><strong>${top}</strong>${packHeadline?`<div class="ny-percent-headline">${escapeHtml(packHeadline)}</div>`:""}</div>
  <div class="nydeals">${[[26,219],[75,499],[149,1099]].map(([off,min])=>`<div><b>₹${off} OFF</b><span>${kn?'₹'+min+'ಕ್ಕಿಂತ ಹೆಚ್ಚು':'Above ₹'+min}</span></div>`).join('')}</div>
  ${conf.fries?'<div class="nygift">'+(kn?'₹329ಕ್ಕಿಂತ ಹೆಚ್ಚು ಖರೀದಿಸಿದರೆ ಸಣ್ಣ ಪ್ಯಾಕ್ ಫ್ರೆಂಚ್ ಫ್ರೈಸ್ ಉಚಿತ':'Free small fries pouch on orders above ₹329')+'</div>':''}
  <div class="nycountdown"><span style="background:none;border:0;padding:0">Sale ends in</span><div>${["DAYS","HRS","MIN","SEC"].map(x=>`<span><b data-ny-count>00</b><small>${x}</small></span>`).join("")}</div></div><div class="nylinks"><button data-view="combos">${escapeHtml(t('combos'))} ↗</button><button data-view="family">${escapeHtml(t('family'))} ↗</button></div>
@@ -173,7 +183,7 @@ function nyBanner(){
 function nyPrice(pack){
  const p=nyConfig()?.packs[pack.id];
  if(!p)return money(pack.price);
- return `<div class="nyprice"><del>${money(p.base)}</del> <b>${money(p.price)}</b><span>Save ₹${p.base-p.price}</span></div><small class="nyunit">One pack · Select at checkout</small>`;
+ return `<div class="nyprice"><del>${money(p.base)}</del> <b>${money(p.price)}</b><div class="ny-price-savings"><span>Save ₹${p.base-p.price}</span><span class="ny-percent-badge">Flat ${p.percent}% OFF</span></div></div><small class="nyunit">One pack · Select at checkout</small>`;
 }
 function nyBox(){
  if(!nyConfig())return '';
@@ -201,6 +211,19 @@ document.addEventListener('change',e=>{
 function nyUpdate(c){
  const old=JSON.stringify(nyConfig());
  state.catalog=c;
+ // Refresh ordinary pack prices in saved carts, including after expiry.
+ let repriced=false;
+ for(const x of state.cart){
+   if(!x.isCombo||x.comboOfDay)continue;
+   const pack=packById(x.id);
+   if(pack&&Number.isFinite(Number(pack.price))&&Number(x.price)!==Number(pack.price)){
+     x.price=Number(pack.price);
+     if(Object.hasOwn(x,'originalPrice'))x.originalPrice=x.price;
+     if(Object.hasOwn(x,'discount'))x.discount=0;
+     repriced=true;
+   }
+ }
+ if(repriced){saveCart();nyReview=true;nyPick='';}
  if(c.ny27&&state.cart.some(x=>x.comboOfDay)){
    for(const x of state.cart.filter(x=>x.comboOfDay)){
      const pack=packById(x.id);
@@ -216,7 +239,7 @@ function nyUpdate(c){
    if(old&&state.cart.length)nyReview=true;
  }
  document.documentElement.classList.toggle('ny27',!!c.ny27);
- return changed;
+ return changed||repriced;
 }
 
 /* NY27 customer */

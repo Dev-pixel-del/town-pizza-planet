@@ -1,21 +1,27 @@
 'use strict';
 const NY27=(()=>{
+ // Format: previous menu price, promotional price, revised seasonal base (optional), fixed advertised percent (optional).
  const rates={
-  C1:[149,140],C2:[209,197],C3:[249,235],C4:[299,282],C5:[579,547],C6:[489,462],
-  C7:[249,235],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
-  familychoicemix:[849,809],mexicanmahacombo:[899,857],nonvegmaharaja:[949,905],vegmaharaja:[749,714]
+  C1:[149,140],C2:[209,170,189,10],C3:[249,204,227,10],C4:[299,246,274,10],C5:[579,547],C6:[489,413,459,10],
+  C7:[249,207,230,10],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
+  familychoicemix:[849,747,849,12],mexicanmahacombo:[899,791,899,12],nonvegmaharaja:[949,835,949,12],vegmaharaja:[749,659,749,12]
  };
  const open=(enabled,now=Date.now())=>enabled===true&&now>=Date.parse('2026-12-31T00:00:00+05:30')&&now<Date.parse('2027-01-02T00:00:00+05:30');
  function catalog(c,on){
    if(!on)return c;
    const packs={};
-   for(const p of [...c.combos,...c.familyPacks]){
-     const rule=rates[p.id]||rates[p.name.toLowerCase().replace(/[^a-z]/g,'')];
-     if(rule&&rule[0]===Number(p.price)&&p.available!==false&&!p.autoUnavailable)
-       packs[p.id]={price:rule[1],base:rule[0],name:p.name};
-   }
+   const revise=p=>{
+     const rule=rates[p.id]||rates[String(p.name||'').toLowerCase().replace(/[^a-z]/g,'')];
+     if(!rule||p.available===false||p.autoUnavailable)return p;
+     const [previous,price,base=previous,fixedPct]=rule;
+     if(![previous,base].includes(Number(p.price)))return p;
+     const percent=fixedPct??Math.floor((base-price)*1000/base)/10;
+     packs[p.id]={price,base,sourceBase:Number(p.price),percent,name:p.name};
+     return {...p,price:base};
+   };
+   const combos=c.combos.map(revise),familyPacks=c.familyPacks.map(revise);
    const fries=c.categories.flatMap(x=>x.items).find(x=>x.id==='S1'&&x.available!==false&&Number(x.price)>0);
-   return {...c,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
+   return {...c,combos,familyPacks,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
  }
  function choices(items,config){
    if(!config||!items.length||items.some(x=>x.comboOfDay))return [];
@@ -58,6 +64,7 @@ const NY27=(()=>{
  }
  return {open,catalog,choices,settle};
 })();
+
 
 const nyLive=()=>NY27.open(getState().settings?.newYear27);
 const express = require('express');
@@ -138,6 +145,8 @@ function createOrderRouter(getWhatsAppClient = () => null) {
 
       const ordering = getCatalog().ordering;
       if (!ordering.open) return res.status(423).json({ success:false, code:'ORDERING_UNAVAILABLE', error:ordering.reason || 'Ordering is currently unavailable.' });
+      const active=nyLive();
+      const nyConfig=NY27.catalog(getCatalog(),active).ny27;
       const lookup = getCatalogLookup(); const normalized = [];
       for (const raw of rawItems) {
         const id = String(raw.id || '').trim().toUpperCase(); const item = lookup.get(id); const qty = Number(raw.qty);
@@ -146,7 +155,7 @@ function createOrderRouter(getWhatsAppClient = () => null) {
         const extraCheese = !item.isCombo && id.startsWith('P') && Boolean(raw.extraCheese);
         const variantKey = String(raw.variantKey || '').trim(); const variant = !item.isCombo && Array.isArray(item.variants) ? item.variants.find(v => String(v.key) === variantKey) : null;
         if (Array.isArray(item.variants) && item.variants.length && id === 'D1' && !variant) continue;
-        const basePrice = item.isCombo ? Number(item.price) : (variant ? Number(variant.price) : Number(item.price));
+        const basePrice = item.isCombo ? Number(nyConfig?.packs[id]?.base ?? item.price) : (variant ? Number(variant.price) : Number(item.price));
         let custom;
         try {custom=customV122.validate(item,raw);} catch(e){return res.status(409).json({success:false,error:e.message});}
         if(item.customization && Array.isArray(item.variants)&&item.variants.length&&!variant)return res.status(409).json({success:false,error:'Choose a valid size.'});
@@ -159,7 +168,6 @@ function createOrderRouter(getWhatsAppClient = () => null) {
       if (!normalized.length) return res.status(400).json({ success:false, error:'No valid items were found in your cart.' });
       // Securely apply the current Combo of the Day discount only when the cart item
       // explicitly requests it and its pack matches today's configured offer.
-      const active=nyLive();
       if((active||body.nyId)&&rawItems.some(x=>x.comboOfDay))
         return res.status(409).json({success:false,error:'Remove Combo of the Day and refresh the menu.'});
       const cod=active?null:currentComboOfDay();
@@ -177,7 +185,6 @@ function createOrderRouter(getWhatsAppClient = () => null) {
       const stockError1211=invV1211.check(getState(),normalized);if(stockError1211)return res.status(409).json({success:false,error:stockError1211});
       let subtotal = normalized.reduce((sum,item)=>sum + item.price * item.qty,0); const delivery = calculateDelivery(zoneId, subtotal);
       if (!delivery.valid) return res.status(400).json({ success:false,error:delivery.error,code:'MINIMUM_ORDER',minimumOrder:delivery.minimumOrder,amountNeeded:delivery.amountNeeded||0 });
-      const nyConfig=NY27.catalog(getCatalog(),active).ny27;
       if(active || body.nyId){
         // Never stack seasonal deals with coupon codes, reward discounts or gifts.
         if(String(body.couponCode||'').trim() || Number(body.rewardPoints||0)!==0 || String(body.rewardItem||'').trim())
