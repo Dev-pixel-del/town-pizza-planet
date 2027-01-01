@@ -1,4 +1,17 @@
 'use strict';
+function nyWindow8(s={},now=Date.now()){
+ const from=s.newYear27From??'2026-12-31T00:00',through=s.newYear27Through??'2027-01-02T23:59';
+ function parse(x){
+  if(typeof x!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(x))return NaN;
+  const n=Date.parse(x+':00+05:30');
+  return Number.isFinite(n)&&new Date(n+19800000).toISOString().slice(0,16)===x?n:NaN;
+ }
+ const start=parse(from),end=parse(through)+60000,valid=end>start;
+ const live=valid&&s.newYear27===true&&now>=start&&now<end;
+ const status=s.newYear27!==true?'Off':!valid?'Invalid schedule':now<start?'Scheduled':live?'Live':'Ended';
+ return {start,end,valid,live,status,from,through};
+}
+
 const NY27=(()=>{
  // Format: previous menu price, promotional price, revised seasonal base (optional), fixed advertised percent (optional).
  const rates={
@@ -6,7 +19,7 @@ const NY27=(()=>{
   C7:[249,207,230,10],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
   familychoicemix:[849,747,849,12],mexicanmahacombo:[899,791,899,12],nonvegmaharaja:[949,835,949,12],vegmaharaja:[749,659,749,12]
  };
- const open=(enabled,now=Date.now())=>enabled===true&&now>=Date.parse('2026-12-31T00:00:00+05:30')&&now<Date.parse('2027-01-02T00:00:00+05:30');
+ const open=(enabled,now=Date.now())=>nyWindow8({newYear27:enabled},now).live;
  function catalog(c,on){
    if(!on)return c;
    const packs={};
@@ -21,7 +34,7 @@ const NY27=(()=>{
    };
    const combos=c.combos.map(revise),familyPacks=c.familyPacks.map(revise);
    const fries=c.categories.flatMap(x=>x.items).find(x=>x.id==='S1'&&x.available!==false&&Number(x.price)>0);
-   return {...c,combos,familyPacks,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
+   return {...c,combos,familyPacks,comboOfDay:null,campaign:null,ny27:{start:(on===true?nyWindow8():on).start,end:(on===true?nyWindow8():on).end,packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
  }
  function choices(items,config){
    if(!config||!items.length||items.some(x=>x.comboOfDay))return [];
@@ -66,7 +79,7 @@ const NY27=(()=>{
 })();
 
 
-const nyLive=()=>NY27.open(getState().settings?.newYear27);
+const nyLive=()=>{const window8=nyWindow8(getState().settings||{});return window8.live?window8:false;};
 const express = require('express');
 const v10 = require('./reliabilityV10');
 /* TPP_INVENTORY_V1211 */

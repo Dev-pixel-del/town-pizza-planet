@@ -1,5 +1,18 @@
 ;
 'use strict';
+function nyWindow8(s={},now=Date.now()){
+ const from=s.newYear27From??'2026-12-31T00:00',through=s.newYear27Through??'2027-01-02T23:59';
+ function parse(x){
+  if(typeof x!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(x))return NaN;
+  const n=Date.parse(x+':00+05:30');
+  return Number.isFinite(n)&&new Date(n+19800000).toISOString().slice(0,16)===x?n:NaN;
+ }
+ const start=parse(from),end=parse(through)+60000,valid=end>start;
+ const live=valid&&s.newYear27===true&&now>=start&&now<end;
+ const status=s.newYear27!==true?'Off':!valid?'Invalid schedule':now<start?'Scheduled':live?'Live':'Ended';
+ return {start,end,valid,live,status,from,through};
+}
+
 const NY27=(()=>{
  // Format: previous menu price, promotional price, revised seasonal base (optional), fixed advertised percent (optional).
  const rates={
@@ -7,7 +20,7 @@ const NY27=(()=>{
   C7:[249,207,230,10],C8:[799,755],C9:[499,471],C10:[449,424],C11:[639,603],
   familychoicemix:[849,747,849,12],mexicanmahacombo:[899,791,899,12],nonvegmaharaja:[949,835,949,12],vegmaharaja:[749,659,749,12]
  };
- const open=(enabled,now=Date.now())=>enabled===true&&now>=Date.parse('2026-12-31T00:00:00+05:30')&&now<Date.parse('2027-01-02T00:00:00+05:30');
+ const open=(enabled,now=Date.now())=>nyWindow8({newYear27:enabled},now).live;
  function catalog(c,on){
    if(!on)return c;
    const packs={};
@@ -22,7 +35,7 @@ const NY27=(()=>{
    };
    const combos=c.combos.map(revise),familyPacks=c.familyPacks.map(revise);
    const fries=c.categories.flatMap(x=>x.items).find(x=>x.id==='S1'&&x.available!==false&&Number(x.price)>0);
-   return {...c,combos,familyPacks,comboOfDay:null,campaign:null,ny27:{packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
+   return {...c,combos,familyPacks,comboOfDay:null,campaign:null,ny27:{start:(on===true?nyWindow8():on).start,end:(on===true?nyWindow8():on).end,packs,fries:!!fries,friesPrice:Number(fries?.price||0)}};
  }
  function choices(items,config){
    if(!config||!items.length||items.some(x=>x.comboOfDay))return [];
@@ -78,7 +91,7 @@ const nyReduced=()=>Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce
 let nyClock=0;
 function nyMotionLabel(){return nyReduced()?'Reduced motion enabled':nyMotion.userOff?'Play animation':'Pause animation';}
 function nyCountDown(){
- const end=Date.parse('2027-01-02T00:00:00+05:30');
+ const end=nyConfig()?.end;if(!Number.isFinite(end))return;
  const seconds=Math.max(0,Math.floor((end-Date.now())/1000));
  const vals=[Math.floor(seconds/86400),Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,seconds%60];
  document.querySelectorAll('[data-ny-count]').forEach((el,i)=>{const value=String(vals[i%4]).padStart(2,'0');if(el.textContent!==value)el.textContent=value;});
@@ -162,6 +175,8 @@ function nyBanner(){
  document.documentElement.classList.toggle('ny27',!!conf);
  if(!conf||['tracking','language'].includes(state.view))return '';
  const kn=state.language==='kn';
+ const dateLabel=new Intl.DateTimeFormat(kn?'kn-IN':'en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Kolkata'});
+ const dates=Number.isFinite(conf.start)&&Number.isFinite(conf.end)?dateLabel.format(conf.start)+' – '+dateLabel.format(conf.end-1):'New Year 2027';
  const heading=kn?'ಹೊಸ ವರ್ಷದ ಆಫರ್':'New Year specials';
  const top=kn?'₹149 ವರೆಗೆ ರಿಯಾಯಿತಿ':'Save up to ₹149';
  const rule=kn?'ಆನ್‌ಲೈನ್ ಮಾತ್ರ · ಒಂದು ಆರ್ಡರ್‌ಗೆ ಒಂದೇ ಆಫರ್':'Online only · Choose one deal per order';
@@ -173,7 +188,7 @@ function nyBanner(){
  return `<section class="nyhero">
  <canvas class="nyfireworks" aria-hidden="true"></canvas><div class="nyburst"></div>
  ${star?'<img class="nyfood" alt="" src="'+escapeHtml(packImg(star.image,'combo'))+'">':''}
- <div class="nyintro"><small>31 DEC · 1 JAN &nbsp; / &nbsp; 2027</small>
+ <div class="nyintro"><small>${escapeHtml(dates)}</small>
  <div>${heading}</div><span class="nyyear" aria-label="Happy New Year 2027">2027</span><strong>${top}</strong>${packHeadline?`<div class="ny-percent-headline">${escapeHtml(packHeadline)}</div>`:""}</div>
  <div class="nydeals">${[[26,219],[75,499],[149,1099]].map(([off,min])=>`<div><b>₹${off} OFF</b><span>${kn?'₹'+min+'ಕ್ಕಿಂತ ಹೆಚ್ಚು':'Above ₹'+min}</span></div>`).join('')}</div>
  ${conf.fries?'<div class="nygift">'+(kn?'₹329ಕ್ಕಿಂತ ಹೆಚ್ಚು ಖರೀದಿಸಿದರೆ ಸಣ್ಣ ಪ್ಯಾಕ್ ಫ್ರೆಂಚ್ ಫ್ರೈಸ್ ಉಚಿತ':'Free small fries pouch on orders above ₹329')+'</div>':''}
